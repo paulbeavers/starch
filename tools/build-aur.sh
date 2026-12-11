@@ -21,6 +21,14 @@ AUR_PACKAGES=(
     broadcom-bt-firmware  # BCM20702 bluetooth, in the same MacBooks
 )
 
+# Those are for Intel MacBooks, and the aarch64 medium is for Apple silicon
+# virtual machines, which have no Broadcom hardware. There it has no AUR
+# packages, and build.sh does not look for a local repository.
+if [[ $(uname -m) != x86_64 ]]; then
+    echo "    no AUR packages on $(uname -m); nothing to build"
+    exit 0
+fi
+
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$HERE/localrepo"
 WORK="$HERE/.build-aur"

@@ -42,6 +42,21 @@ OUT="${OUT:-$HERE/out}"
 LOCALREPO="${LOCALREPO:-$HERE/localrepo}"
 LOCALDB=starch-local
 
+# The medium is for the architecture it is built on. Two are supported:
+#
+#   x86_64   Arch Linux, for PCs and Intel Macs
+#   aarch64  Arch Linux ARM, for virtual machines on Apple silicon (UTM and
+#            VMware Fusion). Built on an Arch Linux ARM machine — in practice
+#            a VM on the same Mac — since archiso does not cross-build.
+#
+# mkarchiso names the ISO after it (starch-2026.12.07-aarch64.iso), so the two
+# never share a filename.
+ARCH="$(uname -m)"
+case $ARCH in
+    x86_64|aarch64) ;;
+    *) printf 'ERROR: starch builds for x86_64 and aarch64, not %s\n' "$ARCH" >&2; exit 1 ;;
+esac
+
 ISO_NAME="starch"
 ISO_LABEL="STARCH_$(date +%Y%m)"
 ISO_PUBLISHER="starch <https://github.com/paulbeavers/lucent>"
@@ -98,10 +113,22 @@ if [[ $ASSEMBLE_ONLY -eq 1 && $EUID -ne 0 ]]; then
     WORK="$HERE/work-assemble"
     PROFILE="$WORK/profile"
 fi
+# The live system's package list, releng's for this architecture.
+PKGLIST="$PROFILE/packages.$ARCH"
 
 # ── prerequisites ─────────────────────────────────────────────────────────────
 step "Checking prerequisites"
-command -v mkarchiso >/dev/null || die "archiso is not installed:  sudo pacman -S archiso"
+if ! command -v mkarchiso >/dev/null; then
+    # Arch Linux ARM does not package archiso. It is arch=any, so Arch's own
+    # package builds there unchanged.
+    [[ $ARCH == x86_64 ]] && die "archiso is not installed:  sudo pacman -S archiso"
+    die "archiso is not installed, and Arch Linux ARM does not package it. Build Arch's:
+      sudo pacman -S --needed base-devel git python-docutils
+      git clone https://gitlab.archlinux.org/archlinux/packaging/packages/archiso.git
+      cd archiso && gpg --recv-keys 991F6E3F0765CF6295888586139B09DA5BF0D338 BB8E6F1B81CF0BB301D74D1CBF425A01E68B38EF
+      makepkg -si --nocheck"
+fi
+ok "building for $ARCH"
 [[ -f $REPO/install.sh ]] || die "the lucent submodule is empty — run: git submodule update --init"
 
 # The desktop half is a submodule, and three things can disagree about which
@@ -152,6 +179,10 @@ if [[ -d $REPO/.git || -f $REPO/.git ]] && command -v git >/dev/null; then
     ok "lucent at ${actual:0:7}$(git -C "$REPO" log -1 --format=' (%s)' 2>/dev/null)"
 fi
 [[ -d $RELENG ]] || die "stock releng profile not found at $RELENG"
+# releng gained an aarch64 package list, and mkarchiso AA64 UEFI boot, in
+# archiso 91.
+[[ -f $RELENG/packages.$ARCH ]] \
+    || die "this archiso has no $ARCH profile (releng/packages.$ARCH); aarch64 needs archiso 91 or newer"
 ok "archiso $(pacman -Q archiso 2>/dev/null | awk '{print $2}')"
 
 avail=$(df -BG --output=avail "$HERE" | tail -1 | tr -dc '0-9')
@@ -168,6 +199,7 @@ if [[ $CHECK_ONLY -eq 1 ]]; then
     echo "    output       : $OUT/${ISO_NAME}-*.iso"
     echo "    tty1         : root autologin, straight into the installer"
     echo "    label        : $ISO_LABEL"
+    echo "    architecture : $ARCH"
     printf '\n    Build with:  sudo %s\n\n' "$0"
     exit 0
 fi
@@ -210,6 +242,7 @@ ok "copied stock releng profile"
 #                          the wl driver for the live session, which
 #                          broadcom-live picks at boot. Without it a 2013
 #                          retina MacBook Pro has no wireless on the medium.
+#                          x86_64 only: no Apple silicon VM has the card.
 printf '%s\n' \
     python-textual \
     kmscon ttf-jetbrains-mono \
@@ -217,10 +250,33 @@ printf '%s\n' \
     cryptsetup btrfs-progs gptfdisk dosfstools e2fsprogs parted \
     plymouth terminus-font \
     networkmanager \
-    broadcom-wl-dkms dkms linux-headers \
-    >> "$PROFILE/packages.x86_64"
-LC_ALL=C sort -u -o "$PROFILE/packages.x86_64" "$PROFILE/packages.x86_64"
-ok "live package list ($(wc -l < "$PROFILE/packages.x86_64") packages)"
+    >> "$PKGLIST"
+[[ $ARCH == x86_64 ]] && printf '%s\n' broadcom-wl-dkms dkms linux-headers >> "$PKGLIST"
+
+# releng's aarch64 list is written for Arch's own aarch64 port, which has no
+# public repository. The medium is built from Arch Linux ARM instead, which
+# names a few things differently and lacks a few more:
+#
+#   linux                 ALARM's generic kernel is linux-aarch64. Several
+#                         ALARM kernels provide "linux", so it is named.
+#   linux-dtbs, stubble   device trees merged into the kernel, for ARM
+#                         laptops. linux-aarch64 carries its own in /boot,
+#                         and a virtual machine needs none.
+#   edk2-shell, ghostty-terminfo
+#                         not in ALARM; the UEFI shell is optional to mkarchiso.
+#   archlinuxarm-keyring  nothing depends on it, so releng would leave the live
+#                         keyring without the keys every ALARM package is
+#                         signed with, and pacstrap could verify nothing.
+#
+# Anything else releng adds that ALARM lacks is caught against the synced
+# databases before the download, below.
+if [[ $ARCH == aarch64 ]]; then
+    sed -i -E -e 's/^linux$/linux-aarch64/' \
+        -e '/^(linux-dtbs|stubble|edk2-shell|ghostty-terminfo)$/d' "$PKGLIST"
+    echo archlinuxarm-keyring >> "$PKGLIST"
+fi
+LC_ALL=C sort -u -o "$PKGLIST" "$PKGLIST"
+ok "live package list ($(wc -l < "$PKGLIST") packages)"
 
 # ── the local repo, for what the AUR has and Arch does not ────────────────────
 # One package: the Broadcom bluetooth firmware for Intel MacBooks.
@@ -231,8 +287,14 @@ ok "live package list ($(wc -l < "$PROFILE/packages.x86_64") packages)"
 # Check for each one by name. "the directory is not empty" was enough when
 # there was a single package in it; with more than one, a half-built repo would
 # otherwise get past this and fail much later as an unresolvable target.
+#
+# x86_64 only. The aarch64 medium is for virtual machines, which have no
+# Broadcom hardware, so it has no local repository at all, and the installer
+# only offers starch-local when its database is on the medium.
+USE_LOCALREPO=0
+[[ $ARCH == x86_64 ]] && USE_LOCALREPO=1
 aur_missing=()
-for _p in $(sed -n '/^AUR_PACKAGES=(/,/^)/p' "$HERE/tools/build-aur.sh" \
+(( USE_LOCALREPO )) && for _p in $(sed -n '/^AUR_PACKAGES=(/,/^)/p' "$HERE/tools/build-aur.sh" \
             | sed '1d;$d' | awk '{print $1}'); do
     compgen -G "$LOCALREPO/$_p-*.pkg.tar.*" >/dev/null || aur_missing+=("$_p")
 done
@@ -265,6 +327,36 @@ sed -i -E 's|^MENU LABEL Arch Linux install medium|MENU LABEL starch install med
 sed -i -E 's|^timeout[[:space:]]+[0-9]+|timeout 3|' "$PROFILE/efiboot/loader/loader.conf"
 sed -i -E 's|^TIMEOUT[[:space:]]+[0-9]+|TIMEOUT 30|' "$PROFILE"/syslinux/archiso_head.cfg
 ok "boot menu says starch, and waits 3 seconds instead of 15"
+
+# aarch64 boots by UEFI alone, so the medium does not ask for syslinux, which
+# mkarchiso would only skip with a warning. Nor does it offer Memtest86+:
+# releng has an AA64 entry for it, but ALARM has no memtest86+-efi, and the
+# entry would name a file that is not on the medium.
+if [[ $ARCH == aarch64 ]]; then
+    python3 - "$PROFILE/profiledef.sh" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s = re.sub(r"^bootmodes=\([^)]*\)", "bootmodes=('uefi.systemd-boot')", s, count=1, flags=re.M)
+s = s.replace("'-Xbcj' 'x86,arm64'", "'-Xbcj' 'arm64'")
+open(p, "w").write(s)
+PY
+    grep -qx "bootmodes=('uefi.systemd-boot')" "$PROFILE/profiledef.sh" \
+        || die "could not set the boot modes in profiledef.sh"
+    # releng compresses the squashfs with -Xbcj x86,arm64: mksquashfs tries
+    # both branch filters on every block and keeps the smaller. ALARM's kernel
+    # is built without the x86 decoder (CONFIG_XZ_DEC_X86 is not set), so any
+    # block that came out smaller with it cannot be read on the medium — the
+    # same blocks every time, "xz decompression failed, data probably
+    # corrupt", while the image itself checks out. The first aarch64 ISO lost
+    # one of lucent's wallpapers to it and the install stopped there.
+    if grep -q -- "-Xbcj" "$PROFILE/profiledef.sh" \
+       && ! grep -q -- "'-Xbcj' 'arm64'" "$PROFILE/profiledef.sh"; then
+        die "releng's squashfs options changed; check -Xbcj names only arm64"
+    fi
+    rm -f "$PROFILE"/efiboot/loader/entries/*memtest86+*.conf
+    ok "UEFI only, no Memtest86+ entry"
+fi
 
 # ── the desktop setup, which the installer runs in the target ─────────────────
 AIR="$PROFILE/airootfs"
@@ -473,9 +565,12 @@ ok "tty1 runs the installer on kmscon, the plain console behind it"
 # medium, and a MacBook whose card wants wl has no wireless on it unless the
 # driver is chosen before the network comes up. broadcom-live does that from
 # the same list install.sh uses for the installed system.
+#
+# x86_64 only, like the driver itself: no Apple silicon VM has the card.
 install -d "$AIR/usr/local/lib/starch"
-install -m 755 "$HERE/installer/broadcom-live" "$AIR/usr/local/lib/starch/broadcom-live"
 install -d "$AIR/etc/systemd/system/multi-user.target.wants"
+if [[ $ARCH == x86_64 ]]; then
+install -m 755 "$HERE/installer/broadcom-live" "$AIR/usr/local/lib/starch/broadcom-live"
 cat > "$AIR/etc/systemd/system/starch-broadcom.service" <<'EOF'
 [Unit]
 Description=Select the Broadcom wireless driver for this machine
@@ -495,6 +590,7 @@ EOF
 ln -sf ../starch-broadcom.service \
     "$AIR/etc/systemd/system/multi-user.target.wants/starch-broadcom.service"
 ok "live session picks its own wireless driver"
+fi
 
 # ── stop the image rebuilding the linker cache on every boot ──────────────────
 # ldconfig.service is "Rebuild Dynamic Linker Cache", and it is conditioned on
@@ -520,8 +616,9 @@ cat > "$AIR/root/customize_airootfs.sh" <<'CUSTOMIZE'
 #!/usr/bin/env bash
 # Run by mkarchiso inside the airootfs, then deleted. See build.sh.
 #
-# Deliberately cannot fail the build. The worst case without any of this is a
-# slower boot or a console that has to start NetworkManager by hand.
+# Deliberately cannot fail the build, but for the aarch64 kernel's name. The
+# worst case without the rest is a slower boot or a console that has to start
+# NetworkManager by hand.
 set -u
 
 # ── networking: NetworkManager, so nmtui works ───────────────────────────────
@@ -560,6 +657,20 @@ cat > /etc/NetworkManager/conf.d/dns-systemd-resolved.conf <<'NMDNS'
 dns=systemd-resolved
 NMDNS
 
+# ── aarch64: the kernel under the name the boot entries use ──────────────────
+# Arch Linux ARM's linux-aarch64 installs /boot/Image, an uncompressed kernel
+# with an EFI stub (systemd-boot cannot load the Image.gz beside it). releng's
+# entries, and mkarchiso's copy onto the ISO, name /boot/vmlinuz-linux, as
+# Arch's kernel package provides. The initramfs already has the right name:
+# linux-aarch64's preset writes /boot/initramfs-linux.img, built with releng's
+# archiso hooks from mkinitcpio.conf.d. Nothing here is the installed system,
+# which boots /Image directly. This one cannot be skipped quietly: without it
+# the build fails later, at the copy, with no reason given.
+if [ -f /boot/Image ] && [ ! -e /boot/vmlinuz-linux ]; then
+    mv /boot/Image /boot/vmlinuz-linux || { echo "  could not rename /boot/Image"; exit 1; }
+    echo "  /boot/Image is /boot/vmlinuz-linux on the medium"
+fi
+
 ldconfig || echo "  ldconfig failed; the first boot will rebuild the cache"
 if [ -x /usr/lib/systemd/systemd-update-done ]; then
     /usr/lib/systemd/systemd-update-done || echo "  could not write the .updated stamps"
@@ -586,14 +697,18 @@ ok "installer: Textual front end, back end, kmscon session"
 # archiso needs every airootfs file's mode declared in profiledef.sh: it copies
 # the airootfs with --no-preserve=mode, so anything undeclared arrives as 644
 # and a script silently does nothing.
-python3 - "$PROFILE" <<'PY'
+python3 - "$PROFILE" "$ARCH" <<'PY'
 import re, sys, pathlib
 pd = pathlib.Path(sys.argv[1]) / "profiledef.sh"
 s = pd.read_text()
 extra = '''  ["/usr/local/bin/starch-install"]="0:0:755"
   ["/usr/local/bin/starch-session"]="0:0:755"
   ["/usr/local/lib/starch/starch-backend"]="0:0:755"
-  ["/usr/local/lib/starch/broadcom-live"]="0:0:755"
+'''
+if sys.argv[2] == "x86_64":
+    extra += '''  ["/usr/local/lib/starch/broadcom-live"]="0:0:755"
+'''
+extra += '''\
   ["/usr/local/share/lucent/install.sh"]="0:0:755"
   ["/usr/local/share/lucent/lucent-config/lucent-config"]="0:0:755"
   ["/usr/local/share/lucent/config/hypr/scripts/"]="0:0:755"
@@ -606,7 +721,7 @@ PY
 if [[ $ASSEMBLE_ONLY -eq 1 ]]; then
     step "Assembled (not built)"
     echo "    profile: $PROFILE"
-    echo "    packages: $(wc -l < "$PROFILE/packages.x86_64") on the live system"
+    echo "    packages: $(wc -l < "$PKGLIST") on the live system"
     echo "    offline repository: not assembled (needs root to download)"
     printf '\n    Build it with:  sudo %s\n\n' "$0"
     exit 0
@@ -633,6 +748,16 @@ fi
 # downloads the whole dependency tree. The packages from localrepo/ resolve
 # too, and are kept in their own repository on the medium rather than mixed
 # into the official one.
+#
+# The repositories are the ones the installed system's pacman.conf lists, as
+# its pacman package ships it, because install.sh syncs every one of them
+# through the medium: a repository whose database is missing fails the whole
+# sync. Arch Linux ARM has two more than Arch. Nothing the install asks for
+# comes from alarm or aur today, so for those it is the database that matters.
+case $ARCH in
+    x86_64)  REPOS=(core extra) ;;
+    aarch64) REPOS=(core extra alarm aur) ;;
+esac
 step "Downloading the offline repository"
 REPO_DIR="$AIR/usr/share/starch/repo"
 LOCAL_DIR="$AIR/usr/share/starch/local"
@@ -653,11 +778,13 @@ write_offline_conf() {  # write_offline_conf <first mirror index>
         # quietly change what lands on the medium.
         printf '[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\n'
         printf 'ParallelDownloads = 5\n'
-        for repo in core extra; do
+        for repo in "${REPOS[@]}"; do
             printf '\n[%s]\n' "$repo"
             for m in "${MIRRORS[@]:$1}"; do printf 'Server = %s\n' "$m"; done
         done
-        printf '\n[%s]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "$LOCALDB" "$LOCALREPO"
+        if (( USE_LOCALREPO )); then
+            printf '\n[%s]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "$LOCALDB" "$LOCALREPO"
+        fi
     } > "$CONF"
 }
 
@@ -666,8 +793,16 @@ db_entries() {
     bsdtar -tf "$1" 2>/dev/null | grep -c '/desc$' || true
 }
 
-offline_pkgs=(base linux linux-firmware sudo networkmanager dosfstools
-              intel-ucode amd-ucode btrfs-progs plymouth terminus-font)
+# The installer's pacstrap list, for every machine it might meet. It is
+# install_base in installer/starch-backend too: change both. On aarch64 the
+# kernel is ALARM's, there is no microcode, and the keyring is named because
+# nothing depends on it (see the live package list above).
+case $ARCH in
+    x86_64)  offline_pkgs=(base linux linux-firmware sudo networkmanager dosfstools
+                           intel-ucode amd-ucode btrfs-progs plymouth terminus-font) ;;
+    aarch64) offline_pkgs=(base linux-aarch64 archlinuxarm-keyring linux-firmware sudo
+                           networkmanager dosfstools btrfs-progs plymouth terminus-font) ;;
+esac
 mapfile -t -O "${#offline_pkgs[@]}" offline_pkgs < <("$HERE/extract-packages.sh")
 
 # A mirror part way through its own sync can answer 200 with an empty
@@ -685,7 +820,7 @@ while :; do
     pacman --config "$CONF" --dbpath "$DBPATH" -Sy >/dev/null \
         || die "could not sync package databases for the offline repository"
     bad=""
-    for repo in core extra; do
+    for repo in "${REPOS[@]}"; do
         (( $(db_entries "$DBPATH/sync/$repo.db") > 0 )) || bad+=" $repo"
     done
     [[ -z $bad ]] && break
@@ -693,6 +828,20 @@ while :; do
     (( first++ )) || true
 done
 (( first == 0 )) || ok "databases from ${MIRRORS[first]}"
+
+# Everything both halves will ask for has to exist, before two gigabytes are
+# downloaded rather than after: the live system's list, which releng can grow
+# with a package this repository lacks (on aarch64 especially, where releng is
+# written for a port that is not Arch Linux ARM), and the offline list.
+for _list in live offline; do
+    if [[ $_list == live ]]; then mapfile -t _want < <(grep -vE '^[[:space:]]*(#|$)' "$PKGLIST"); else _want=("${offline_pkgs[@]}"); fi
+    if ! _err="$(pacman --config "$CONF" --dbpath "$DBPATH" -Sp --noconfirm --print-format '%n' \
+                 "${_want[@]}" 2>&1 >/dev/null </dev/null)"; then
+        die "the $_list package list does not resolve against ${REPOS[*]}:
+$(grep -E 'target not found|unable to satisfy|conflict' <<<"$_err" | sed 's/^/      /')"
+    fi
+done
+ok "the live and offline package lists resolve"
 
 # mkarchiso installs the live system with the profile's pacman.conf, which
 # reads the same mirrorlist; left alone, it went back to the mirror just
@@ -707,9 +856,10 @@ awk -v servers="$servers" '
 pacman --config "$CONF" --dbpath "$DBPATH" --cachedir "$REPO_DIR" \
        -Sw --noconfirm "${offline_pkgs[@]}" \
     || die "could not download the offline repository"
-cp "$DBPATH/sync/core.db" "$DBPATH/sync/extra.db" "$REPO_DIR/"
+for repo in "${REPOS[@]}"; do cp "$DBPATH/sync/$repo.db" "$REPO_DIR/"; done
 
 # The AUR packages go to their own repository, with their own database.
+if (( USE_LOCALREPO )); then
 for f in "$LOCALREPO"/*.pkg.tar.*; do
     [[ $f == *.sig ]] && continue
     rm -f "$REPO_DIR/$(basename "$f")"
@@ -719,12 +869,13 @@ cp "$LOCALREPO"/*.pkg.tar.* "$LOCAL_DIR/"
 # it, so the medium gets a plain file under the name pacman asks for.
 cp "$LOCALREPO/$LOCALDB".db "$LOCALREPO/$LOCALDB".files "$LOCAL_DIR/" \
     || die "localrepo/ has no $LOCALDB database — run ./tools/build-aur.sh"
+fi
 rm -f "$REPO_DIR"/*.part
 
 n=$(ls "$REPO_DIR"/*.pkg.tar.* 2>/dev/null | grep -vc '\.sig$')
 size=$(du -sh "$REPO_DIR" | cut -f1)
 ok "offline repository: $n packages, $size"
-ok "starch-local: $(ls "$LOCAL_DIR"/*.pkg.tar.* | grep -vc '\.sig$') package(s)"
+(( USE_LOCALREPO )) && ok "starch-local: $(ls "$LOCAL_DIR"/*.pkg.tar.* | grep -vc '\.sig$') package(s)"
 
 step "Building"
 echo "    This downloads ~2GB and takes 10-30 minutes."

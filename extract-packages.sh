@@ -6,6 +6,8 @@
 #
 #     ./extract-packages.sh            print the list
 #     ./extract-packages.sh --write    write ../iso/packages.extra
+#     STARCH_ARCH=aarch64 ./extract-packages.sh
+#                                      the list for another architecture
 set -euo pipefail
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,6 +34,25 @@ done
 # The boot splash is starch's rather than the desktop's, so install.sh does not
 # list it. The installed system is a copy of this image, so it keeps it.
 out+=(plymouth)
+
+# The architecture the medium is for, which is the build host's: an ISO is
+# built natively, never cross-built. STARCH_ARCH overrides it, so the aarch64
+# list can be read on an x86 machine and the other way round.
+ARCH="${STARCH_ARCH:-$(uname -m)}"
+
+# Apple silicon virtual machines: Arch Linux ARM, in UTM or VMware Fusion.
+# install.sh calls every GPU there virtual (virtio-gpu under UTM, vmwgfx under
+# Fusion), so the vendor drivers below never apply, and neither does anything
+# for Intel MacBooks. The kernel is ALARM's linux-aarch64, and nothing needs
+# its headers: they are for the DKMS modules, and on aarch64 there are none.
+if [[ $ARCH == aarch64 ]]; then
+    out+=(linux-aarch64 linux-firmware mkinitcpio)
+    out+=("${PKGS_GPU[@]}")
+    out+=(vulkan-virtio vulkan-swrast)
+    printf '%s\n' "${out[@]}" | sed '/^$/d' | LC_ALL=C sort -u
+    exit 0
+fi
+[[ $ARCH == x86_64 ]] || { echo "no package list for $ARCH" >&2; exit 1; }
 
 # Packages the live ISO needs that an installed system does not.
 out+=(archinstall arch-install-scripts gparted parted dosfstools e2fsprogs

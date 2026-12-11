@@ -22,6 +22,10 @@ each listed here. Anything not on this list is drift:
 - `broadcom-bt-firmware` from the AUR, on Apple hardware only
 - `/var/log/starch-install.log`, the installer's own log
 
+On aarch64 (Apple silicon VMs, below) the reference is a hand install of
+Arch Linux ARM by its own guide, then `install.sh`, and the same five apply —
+two of them can never fire there.
+
 `tools/install-manifest` prints what the principle compares. Run it on a
 starch install and on a hand install of the same hardware and diff the two;
 everything in the diff should be on this list.
@@ -269,6 +273,57 @@ and session history do not go in them.
   copy over, which saves its output to a file they can bring back. Pasted
   one-liners do not survive that trip.
 - Before writing a theory down as fact, get it confirmed on the machine.
+
+## The aarch64 ISO, for Apple silicon VMs
+
+Started 2026-12-07: the same installer, for UTM and VMware Fusion on Apple
+silicon. Arch has no official aarch64 repository (Collabora's Holo Core port
+is a preview), so it is **Arch Linux ARM**, and archiso has built aarch64
+since 91. One set of scripts, branching on `uname -m`; README's "For Apple
+silicon" has the table of differences. What is not visible from the code:
+
+- **releng's `packages.aarch64` is for Arch's port, not ALARM.** It names
+  `linux`, `linux-dtbs`, `stubble`, `edk2-shell`, `ghostty-terminfo`, which
+  ALARM lacks or names differently; build.sh maps them, and checks both lists
+  against the synced databases before downloading, so the next one releng adds
+  fails in seconds with its name.
+- **The kernel is `/boot/Image`, installed by the package**, not a hook.
+  mkarchiso copies `/boot/vmlinuz-*`, so `customize_airootfs.sh` renames it on
+  the medium only. The installed system boots `/Image`; `Image.gz` is beside
+  it and systemd-boot cannot load it on arm64.
+- **The squashfs is compressed with the arm64 branch filter only.** releng
+  says `-Xbcj x86,arm64`, and ALARM's kernel has no x86 decoder
+  (`CONFIG_XZ_DEC_X86` unset), so the blocks mksquashfs gave the x86 filter
+  were unreadable on the medium: "xz decompression failed, data probably
+  corrupt", the same blocks every time, while the image's sha512 matched.
+  It looked like Fusion's virtual CD; it was not. Found on the first install
+  (2026-12-07), which lost a wallpaper and stopped.
+- **`archlinuxarm-keyring` must be named.** Nothing depends on it; without it
+  in the live list pacstrap verifies nothing, and without it in the target
+  pacman cannot verify its own packages. ALARM's `base` pulls only
+  `archlinux-keyring`.
+- **The medium carries all four ALARM databases** (core, extra, alarm, aur)
+  though nothing comes from the last two: install.sh syncs every repository
+  the target's pacman.conf lists, through the medium, and one missing database
+  fails the sync.
+- **ALARM's mirrorlist ships with its geo mirror enabled**; the installer
+  leaves it as it is. `geo.mirror.pkgbuild.com` has no aarch64.
+- **No AUR packages, no Broadcom, no microcode on aarch64.** `build-aur.sh`
+  exits, build.sh has no `starch-local`, the installer never offers it.
+- Checked against ALARM's databases on 2026-12-07, by resolving every list
+  with its dependencies: everything in `install.sh`, the pacstrap list and the
+  live list exists, about 700 packages, all from core and extra.
+- **Built in Docker on the Mac**, by `tools/build-in-docker.sh`: a privileged
+  container made from ALARM's signed root filesystem, with archiso built from
+  Arch's PKGBUILD. An ALARM VM as build host was tried first and abandoned
+  (the console froze in Fusion). pacman 7's download sandbox fails under
+  Docker's seccomp profile, hence `--disable-sandbox` in the Dockerfile only.
+- **Installs and runs in VMware Fusion** (2026-12-11, `starch-2026.12.11`),
+  after two lucent fixes it needed: `systemd-detect-virt` answers
+  `container-other` inside arch-chroot, so every starch install in a VM had
+  thought it was bare metal (lucent now asks `--vm`); and SDDM's greeter needs
+  `QT_QUICK_BACKEND=software` through `GreeterEnvironment`, or it dies on its
+  first frame under VMware and leaves a black screen. Not yet tested in UTM.
 
 ## Virtual machines on Apple silicon
 

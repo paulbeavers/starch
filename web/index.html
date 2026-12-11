@@ -21,6 +21,11 @@
   THE DOWNLOAD LINK LIVES IN EXACTLY TWO PLACES, BOTH MARKED "EDIT ME".
   Point them at the S3 object for the current ISO and update the size/date
   next to the button. Nothing else needs touching to publish a new build.
+
+  tools/deploy-web.sh fills in the REPLACE-ME links and the release versions
+  for each architecture. Everything between the "ARCH aarch64" and
+  "/ARCH aarch64" comment lines is about the Apple silicon ISO, and is taken
+  out of the published page while there is no such ISO to link to.
   ─────────────────────────────────────────────────────────────────────────────
 -->
 
@@ -43,6 +48,11 @@
       <p class="meta">
         <span>RELEASE-VERSION</span><span>x86_64</span><span>UEFI</span><span>~4&nbsp;GB</span>
       </p>
+      <!-- ARCH aarch64 -->
+      <p class="meta">
+        On an Apple silicon Mac? <a href="#apple-silicon">Install it in a virtual machine</a>
+      </p>
+      <!-- /ARCH aarch64 -->
     </div>
   </div>
 </header>
@@ -308,6 +318,37 @@ sync</pre>
     </p>
   </div>
 </section>
+
+<!-- ARCH aarch64 -->
+<section id="apple-silicon">
+  <div class="wrap">
+    <h2>On an Apple silicon Mac</h2>
+    <p>
+      A second ISO installs the same desktop into a virtual machine on an M1 or
+      later Mac, in <a href="https://mac.getutm.app/">UTM</a> or VMware Fusion.
+      It is Arch Linux ARM underneath — the community port of Arch to 64-bit
+      ARM — installed the way that port's own guide does it, with the same
+      installer and the same four questions.
+    </p>
+    <p>
+      Make a new virtual machine for Linux on 64-bit ARM, give it the ISO as
+      its CD/DVD and boot. Four gigabytes of memory and a 40&nbsp;GB disk are a
+      comfortable start. In UTM, choose Virtualize rather than Emulate.
+    </p>
+    <div class="get" style="align-items:flex-start;margin-top:22px">
+      <a class="btn" href="https://REPLACE-ME.s3.amazonaws.com/starch-aarch64.iso">
+        Download for Apple silicon
+      </a>
+      <p class="meta">
+        <span>ARM-RELEASE</span><span>aarch64</span><span>UEFI</span><span>UTM&nbsp;·&nbsp;VMware&nbsp;Fusion</span>
+      </p>
+      <p class="meta" style="margin-top:2px">
+        <a href="https://REPLACE-ME.s3.amazonaws.com/starch-aarch64.iso.sha256">sha256 checksum</a>
+      </p>
+    </div>
+  </div>
+</section>
+<!-- /ARCH aarch64 -->
 
 <section>
   <div class="wrap">

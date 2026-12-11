@@ -27,7 +27,15 @@ HOST="${STARCH_HOST:-starch.pbcs.io}"
 # starch-latest-x86_64.iso is kept beside it as a stable name for anything
 # that wants "whatever is current" — made with a server-side copy, so it costs
 # one API call rather than a second three-gigabyte upload.
-LATEST_KEY="starch-latest-x86_64.iso"
+#
+# Two architectures, each with its own ISO, keys and links: x86_64 for PCs,
+# aarch64 for virtual machines on Apple silicon. They are built on different
+# machines, so a run publishes whichever has an ISO in out/ and links the
+# other to what the bucket already has. The page's aarch64 section is taken
+# out while the bucket has no aarch64 ISO.
+ARCHES=(x86_64 aarch64)
+declare -A ISO ISO_KEY VERSION
+latest_key() { echo "starch-latest-$1.iso"; }
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 WEB="$HERE/web"
@@ -62,29 +70,40 @@ aws sts get-caller-identity >/dev/null 2>&1 \
 account="$(aws sts get-caller-identity --query Account --output text)"
 ok "aws CLI, account $account, region $REGION"
 
-if [[ $DO_ISO -eq 1 ]]; then
+for a in "${ARCHES[@]}"; do
+    [[ $DO_ISO -eq 1 ]] || break
     # Newest by mtime rather than by name: a rebuild on the same day reuses the
     # filename, so sorting by name would publish yesterday's image.
-    iso="$(ls -t "$OUT"/*.iso 2>/dev/null | head -1 || true)"
-    [[ -n $iso ]] || die "no ISO in $OUT — build one first, or pass --no-iso"
+    iso="$(ls -t "$OUT"/starch-*-"$a".iso 2>/dev/null | head -1 || true)"
+    [[ -n $iso ]] || continue
 
     # starch-2026.09.26-x86_64.iso -> 2026.09. The build stamps a full date;
     # the release is the month, so two builds in one month replace each other
     # rather than littering the bucket with 3GB objects.
-    VERSION="$(basename "$iso" | sed -nE 's/^starch-([0-9]{4})\.([0-9]{2})\..*/\1.\2/p')"
-    [[ -n $VERSION ]] || die "cannot read a version from $(basename "$iso")"
-    ISO_KEY="starch-${VERSION}-x86_64.iso"
-    ok "ISO: $(basename "$iso") ($(du -h "$iso" | cut -f1)) — release $VERSION"
+    v="$(basename "$iso" | sed -nE 's/^starch-([0-9]{4})\.([0-9]{2})\..*/\1.\2/p')"
+    [[ -n $v ]] || die "cannot read a version from $(basename "$iso")"
+    ISO[$a]="$iso"; VERSION[$a]="$v"; ISO_KEY[$a]="starch-${v}-${a}.iso"
+    ok "ISO: $(basename "$iso") ($(du -h "$iso" | cut -f1)) — release $v"
+done
+if [[ $DO_ISO -eq 1 && ${#ISO[@]} -eq 0 ]]; then
+    die "no ISO in $OUT — build one first, or pass --no-iso"
 fi
 
-# --no-iso still has to know what the page should link to.
-if [[ -z ${ISO_KEY:-} ]]; then
-    ISO_KEY="$(aws s3 ls "s3://$BUCKET/" 2>/dev/null \
-        | awk '{print $4}' | grep -E '^starch-[0-9]{4}\.[0-9]{2}-x86_64\.iso$' \
-        | sort | tail -1)"
-    [[ -n $ISO_KEY ]] || ISO_KEY="$LATEST_KEY"
-    VERSION="$(sed -nE 's/^starch-([0-9]{4}\.[0-9]{2})-x86_64\.iso$/\1/p' <<<"$ISO_KEY")"
-fi
+# An architecture with nothing to upload still has to know what the page
+# should link to: the newest release in the bucket. x86_64 falls back to its
+# latest alias, as it always has; aarch64 with nothing published has no
+# section on the page at all.
+for a in "${ARCHES[@]}"; do
+    [[ -n ${ISO_KEY[$a]:-} ]] && continue
+    k="$(aws s3 ls "s3://$BUCKET/" 2>/dev/null \
+        | awk '{print $4}' | grep -E "^starch-[0-9]{4}\\.[0-9]{2}-$a\\.iso\$" \
+        | sort | tail -1 || true)"
+    [[ -z $k && $a == x86_64 ]] && k="$(latest_key "$a")"
+    [[ -n $k ]] || { ok "$a: nothing published, its section is left out"; continue; }
+    ISO_KEY[$a]="$k"
+    VERSION[$a]="$(sed -nE "s/^starch-([0-9]{4}\\.[0-9]{2})-$a\\.iso\$/\\1/p" <<<"$k")"
+    ok "$a: linking to $k, already published"
+done
 
 # ── the bucket ───────────────────────────────────────────────────────────────
 step "Bucket"
@@ -104,8 +123,10 @@ else
 fi
 
 # ── the ISO ──────────────────────────────────────────────────────────────────
-if [[ $DO_ISO -eq 1 ]]; then
-    step "ISO"
+for a in "${ARCHES[@]}"; do
+    [[ -n ${ISO[$a]:-} ]] || continue
+    iso="${ISO[$a]}"; key="${ISO_KEY[$a]}"; LATEST_KEY="$(latest_key "$a")"
+    step "ISO, $a"
     local_sum=""
     if [[ $DRY -eq 0 ]]; then
         local_sum="$(sha256sum "$iso" | cut -d' ' -f1)"
@@ -116,7 +137,7 @@ if [[ $DO_ISO -eq 1 ]]; then
     # use for this: a multipart upload's ETag is not the file's MD5.
     remote_sum=""
     if [[ $FORCE_ISO -eq 0 && $DRY -eq 0 ]]; then
-        remote_sum="$(aws s3 cp "s3://$BUCKET/$ISO_KEY.sha256" - 2>/dev/null | cut -d' ' -f1 || true)"
+        remote_sum="$(aws s3 cp "s3://$BUCKET/$key.sha256" - 2>/dev/null | cut -d' ' -f1 || true)"
     fi
 
     if [[ -n $local_sum && $local_sum == "$remote_sum" ]]; then
@@ -124,19 +145,19 @@ if [[ $DO_ISO -eq 1 ]]; then
     else
         [[ $FORCE_ISO -eq 1 ]] && warn "--force-iso: uploading even though it may be unchanged"
         warn "uploading $(du -h "$iso" | cut -f1) — this is the slow part"
-        run aws s3 cp "$iso" "s3://$BUCKET/$ISO_KEY" \
+        run aws s3 cp "$iso" "s3://$BUCKET/$key" \
             --content-type application/octet-stream \
             --cache-control "public, max-age=86400" \
             --only-show-errors
-        ok "s3://$BUCKET/$ISO_KEY"
+        ok "s3://$BUCKET/$key"
 
         # Written after the ISO, never before: if the upload fails, the old
         # checksum must stay, or the next run would skip a broken object.
         if [[ $DRY -eq 1 ]]; then
             printf '    %s[dry-run]%s upload the sha256 beside it\n' "$C_Y" "$C_0"
         else
-            printf '%s  %s\n' "$local_sum" "$ISO_KEY" > /tmp/starch-iso.sha256
-            aws s3 cp /tmp/starch-iso.sha256 "s3://$BUCKET/$ISO_KEY.sha256" \
+            printf '%s  %s\n' "$local_sum" "$key" > /tmp/starch-iso.sha256
+            aws s3 cp /tmp/starch-iso.sha256 "s3://$BUCKET/$key.sha256" \
                 --content-type text/plain --cache-control "public, max-age=300" --only-show-errors
             rm -f /tmp/starch-iso.sha256
             ok "sha256 $local_sum"
@@ -144,38 +165,50 @@ if [[ $DO_ISO -eq 1 ]]; then
 
         # Server-side: S3 copies it internally, so "latest" costs an API call
         # rather than another three gigabytes over the wire.
-        run aws s3 cp "s3://$BUCKET/$ISO_KEY" "s3://$BUCKET/$LATEST_KEY" \
+        run aws s3 cp "s3://$BUCKET/$key" "s3://$BUCKET/$LATEST_KEY" \
             --content-type application/octet-stream \
             --cache-control "public, max-age=3600" --only-show-errors
-        run aws s3 cp "s3://$BUCKET/$ISO_KEY.sha256" "s3://$BUCKET/$LATEST_KEY.sha256" \
+        run aws s3 cp "s3://$BUCKET/$key.sha256" "s3://$BUCKET/$LATEST_KEY.sha256" \
             --content-type text/plain --cache-control "public, max-age=300" --only-show-errors
-        ok "$LATEST_KEY points at $VERSION"
+        ok "$LATEST_KEY points at ${VERSION[$a]}"
     fi
-fi
+done
 
 # ── the site ─────────────────────────────────────────────────────────────────
 # The repo keeps the placeholder URL so index.html stays a template; the real
 # one is substituted into a copy at deploy time. Editing the committed file to
 # publish would mean the repo never matches what is live.
 step "Site"
-iso_url="https://$HOST/$ISO_KEY"
 stage="$(mktemp -d)"; trap 'rm -rf "$stage"' EXIT
 cp -r "$WEB"/. "$stage"/
-sum_placeholder="https://REPLACE-ME.s3.amazonaws.com/starch-x86_64.iso.sha256"
-placeholder="https://REPLACE-ME.s3.amazonaws.com/starch-x86_64.iso"
-if grep -q "$placeholder" "$stage/index.html"; then
-    # The checksum link first: it contains the ISO URL as a prefix, so
-    # replacing the shorter string first would leave "…iso.sha256" mangled.
-    sed -i "s|$sum_placeholder|$iso_url.sha256|g" "$stage/index.html"
-    sed -i "s|$placeholder|$iso_url|g" "$stage/index.html"
-    ok "download links point at $iso_url"
-else
-    warn "placeholder not found in index.html — links left as they are"
-fi
-if grep -q "RELEASE-VERSION" "$stage/index.html"; then
-    sed -i "s|RELEASE-VERSION|${VERSION:-current}|g" "$stage/index.html"
-    ok "page labelled release ${VERSION:-current}"
-fi
+# The release label each architecture's links carry. Not overlapping strings,
+# so neither replacement can eat part of the other.
+declare -A VERSION_TOKEN=([x86_64]=RELEASE-VERSION [aarch64]=ARM-RELEASE)
+for a in "${ARCHES[@]}"; do
+    if [[ -z ${ISO_KEY[$a]:-} ]]; then
+        sed -i "/<!-- ARCH $a -->/,/<!-- \/ARCH $a -->/d" "$stage/index.html"
+        continue
+    fi
+    iso_url="https://$HOST/${ISO_KEY[$a]}"
+    sum_placeholder="https://REPLACE-ME.s3.amazonaws.com/starch-$a.iso.sha256"
+    placeholder="https://REPLACE-ME.s3.amazonaws.com/starch-$a.iso"
+    if grep -q "$placeholder" "$stage/index.html"; then
+        # The checksum link first: it contains the ISO URL as a prefix, so
+        # replacing the shorter string first would leave "…iso.sha256" mangled.
+        sed -i "s|$sum_placeholder|$iso_url.sha256|g" "$stage/index.html"
+        sed -i "s|$placeholder|$iso_url|g" "$stage/index.html"
+        ok "$a download links point at $iso_url"
+    else
+        warn "no $a placeholder in index.html — its links left as they are"
+    fi
+    token="${VERSION_TOKEN[$a]}"
+    if grep -q "$token" "$stage/index.html"; then
+        sed -i "s|$token|${VERSION[$a]:-current}|g" "$stage/index.html"
+        ok "$a labelled release ${VERSION[$a]:-current}"
+    fi
+done
+# The markers themselves are comments, but nothing reading the page needs them.
+sed -i '/<!-- \/\?ARCH [a-z0-9_]* -->/d' "$stage/index.html"
 
 # Assets get a long cache; the page itself must not be cached, or an edit is
 # invisible until it expires.
@@ -209,12 +242,13 @@ fi
 
 # ── done ─────────────────────────────────────────────────────────────────────
 step "Done"
+printf '\n  Site      %s\n' "$site_url"
+for a in "${ARCHES[@]}"; do
+    [[ -n ${ISO_KEY[$a]:-} ]] || continue
+    printf '  %-9s https://%s/%s  (latest: https://%s/%s)\n' \
+        "$a" "$HOST" "${ISO_KEY[$a]}" "$HOST" "$(latest_key "$a")"
+done
 cat <<EOF
-
-  Site      ${site_url}
-  ISO       ${iso_url}
-  Checksum  ${iso_url}.sha256
-  Latest    https://${HOST}/${LATEST_KEY}
 
   Re-run after editing the page. The ISO is skipped when unchanged, so this
   is cheap; --no-iso skips the check as well.

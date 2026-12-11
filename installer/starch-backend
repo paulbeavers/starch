@@ -39,6 +39,9 @@ WORK=/run/starch
 LOG=/var/log/starch-install.log
 MAPPER=root                         # /dev/mapper/root when encrypted
 ESP_GUID=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+# x86_64 installs Arch Linux; aarch64, on Apple silicon virtual machines,
+# installs Arch Linux ARM. The medium only carries packages for its own.
+ARCH=$(uname -m)
 
 [[ $EUID -eq 0 ]] || { echo "::fail the installer has to run as root"; exit 1; }
 [[ -r $ANSWERS ]] || { echo "::fail no answers file: $ANSWERS"; exit 1; }
@@ -221,7 +224,9 @@ preflight() {
         printf '[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\n'
         printf 'LocalFileSigLevel = Optional\nParallelDownloads = 5\n'
         local db
-        for db in core extra multilib; do
+        # In the order the target's own pacman.conf lists them: Arch's, or
+        # Arch Linux ARM's, which adds alarm and aur.
+        for db in core extra multilib alarm aur; do
             [[ -f $REPO/$db.db ]] && printf '\n[%s]\nServer = file://%s\n' "$db" "$REPO"
         done
         if [[ -f $LOCALREPO/starch-local.db ]]; then
@@ -350,13 +355,25 @@ format_and_mount() {
 # ── base system ───────────────────────────────────────────────────────────────
 # What the install guide pacstraps, and nothing more: everything on top comes
 # from install.sh, exactly as it would on a machine installed by hand.
+#
+# Arch Linux ARM's install is the same with two names changed: its generic
+# kernel is linux-aarch64, and archlinuxarm-keyring has to be asked for, since
+# nothing depends on it — without it the target's pacman can verify none of
+# its own packages. There is no microcode package for it to want.
+#
+# This list is offline_pkgs in build.sh too: change both.
 install_base() {
     step "Installing Arch"
-    local -a pkgs=(base linux linux-firmware sudo networkmanager dosfstools)
-    case $(awk -F': ' '/^vendor_id/ {print $2; exit}' /proc/cpuinfo) in
-        GenuineIntel) pkgs+=(intel-ucode) ;;
-        AuthenticAMD) pkgs+=(amd-ucode) ;;
-    esac
+    local -a pkgs
+    if [[ $ARCH == aarch64 ]]; then
+        pkgs=(base linux-aarch64 archlinuxarm-keyring linux-firmware sudo networkmanager dosfstools)
+    else
+        pkgs=(base linux linux-firmware sudo networkmanager dosfstools)
+        case $(awk -F': ' '/^vendor_id/ {print $2; exit}' /proc/cpuinfo) in
+            GenuineIntel) pkgs+=(intel-ucode) ;;
+            AuthenticAMD) pkgs+=(amd-ucode) ;;
+        esac
+    fi
     [[ ${ANS[fstype]} == btrfs ]] && pkgs+=(btrfs-progs)
     # The boot splash is starch's, so it is installed here rather than by
     # install.sh, which runs on machines starch does not own.
@@ -439,6 +456,10 @@ configure_system() {
 # systemd-boot, with entries naming /vmlinuz-linux and the preset's images.
 # Those are the files mkinitcpio's pacman hooks rewrite on every kernel
 # upgrade, so the entries never go stale.
+#
+# On aarch64 the kernel is /Image, which linux-aarch64 installs into /boot
+# itself, so an upgrade replaces it in place. It is the uncompressed kernel:
+# systemd-boot on arm64 cannot load the Image.gz beside it.
 install_boot() {
     step "Installing the bootloader"
     local conf="$TARGET/etc/mkinitcpio.conf" opts root_uuid luks_uuid
@@ -487,8 +508,10 @@ install_boot() {
     mkdir -p "$entries"
     # One entry. mkinitcpio's preset builds only the default image now, so a
     # fallback entry would name a file that does not exist.
-    printf 'title   starch\nlinux   /vmlinuz-linux\ninitrd  /initramfs-linux.img\noptions %s\n' \
-        "$opts" >"$entries/starch.conf"
+    local kernel=/vmlinuz-linux
+    [[ $ARCH == aarch64 ]] && kernel=/Image
+    printf 'title   starch\nlinux   %s\ninitrd  /initramfs-linux.img\noptions %s\n' \
+        "$kernel" "$opts" >"$entries/starch.conf"
     printf 'default starch.conf\ntimeout 3\neditor  yes\n' >"$loader"
     ok "systemd-boot, entry starch"
     [[ -n $XBOOTLDR ]] && ok "ESP at /efi, kernels on the XBOOTLDR partition at /boot"
@@ -528,10 +551,17 @@ install_desktop() {
 # The mirrorlist pacman-mirrorlist ships, with the worldwide geo mirror turned
 # on: it redirects to a nearby mirror, which is what a fresh install wants
 # until someone ranks them. rate-mirrors, from install.sh, does that properly.
+#
+# Arch Linux ARM's ships with its geo mirror already on, so there it is the
+# stock file as it is. geo.mirror.pkgbuild.com has no aarch64 packages.
 write_mirrorlist() {
     local ml="$TARGET/etc/pacman.d/mirrorlist"
     [[ -f $WORK/mirrorlist.stock ]] || return 0
     cp "$WORK/mirrorlist.stock" "$ml"
+    if [[ $ARCH == aarch64 ]]; then
+        ok "mirrorlist: as Arch Linux ARM ships it (mirror.archlinuxarm.org)"
+        return 0
+    fi
     if grep -q '^#Server = https://geo.mirror.pkgbuild.com' "$ml"; then
         sed -i 's|^#\(Server = https://geo.mirror.pkgbuild.com\)|\1|' "$ml"
     else

@@ -15,6 +15,10 @@
 #
 # Run it as yourself. makepkg refuses to run as root, so this calls sudo for
 # the ISO step alone and asks then.
+#
+# It builds for the machine it runs on: an x86_64 Arch machine makes the PC
+# ISO, an aarch64 Arch Linux ARM machine (a VM on an Apple silicon Mac) makes
+# the one for Apple silicon virtual machines.
 set -euo pipefail
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,13 +34,19 @@ step "Checking prerequisites"
 
 [[ $EUID -ne 0 ]] || die "run this as yourself, not with sudo — makepkg refuses to run as root. It asks for your password when it needs it."
 
+ARCH="$(uname -m)"
 missing=()
 command -v git       >/dev/null || missing+=(git)
 command -v makepkg   >/dev/null || missing+=(base-devel)
-command -v mkarchiso >/dev/null || missing+=(archiso)
 [[ ${#missing[@]} -eq 0 ]] || die "not installed: ${missing[*]}
     sudo pacman -S --needed ${missing[*]}"
-ok "git, base-devel and archiso are present"
+if ! command -v mkarchiso >/dev/null; then
+    [[ $ARCH == x86_64 ]] && die "not installed: archiso
+    sudo pacman -S --needed archiso"
+    # Arch Linux ARM has no archiso; build.sh says how to build Arch's.
+    ./build.sh --check >/dev/null
+fi
+ok "git, base-devel and archiso are present, building for $ARCH"
 
 # A plain `git clone` leaves the submodule empty, and the desktop half lives
 # there. Fix it rather than complain about it.
@@ -58,7 +68,7 @@ fi
 # ── the AUR packages ──────────────────────────────────────────────────────────
 # Skips whatever is already in localrepo, so this is seconds on a re-run and
 # about twenty minutes on a cold one.
-step "AUR packages (Broadcom bluetooth firmware)"
+step "AUR packages (Broadcom bluetooth firmware, x86_64 only)"
 ./tools/build-aur.sh
 
 # ── the ISO ───────────────────────────────────────────────────────────────────
@@ -70,6 +80,18 @@ step "Done"
 newest="$(ls -t out/*.iso 2>/dev/null | head -1 || true)"
 [[ -n $newest ]] || die "the build reported success but no ISO is in out/"
 ok "$newest ($(du -h "$newest" | cut -f1))"
+if [[ $ARCH == aarch64 ]]; then
+cat <<NOTE
+
+    Boot it in a new UTM or VMware Fusion virtual machine on an Apple silicon
+    Mac: Linux, 64-bit Arm, UEFI, as the CD/DVD. 4 GB of memory and a 40 GB
+    disk are a comfortable minimum.
+
+    The name carries today's date. Check the timestamp rather than the
+    filename — two builds on the same day share a name.
+NOTE
+exit 0
+fi
 cat <<NOTE
 
     Try it without burning anything:  ./test-boot.sh

@@ -138,6 +138,47 @@ sudo pacman -S qemu-desktop edk2-ovmf
                                   # driving it and taking screenshots
 ```
 
+### For Apple silicon
+
+A second ISO installs into a virtual machine on an Apple silicon Mac, in UTM
+or VMware Fusion. Arch has no official 64-bit ARM port, so this one is
+[Arch Linux ARM](https://archlinuxarm.org) underneath, and the install is what
+that port's own install would be — pacstrap, systemd-boot, then lucent's
+`install.sh` — with the same installer in front of it.
+
+It is the same scripts, not a fork: `build.sh` builds for the machine it runs
+on, and archiso does not cross-build, so the aarch64 ISO is built on an
+Arch Linux ARM machine. On an Apple silicon Mac that machine is a Docker
+container, made from Arch Linux ARM's signed root filesystem, with Arch's own
+archiso package built into it (Arch Linux ARM does not package archiso, which
+is `arch=any`; it needs 91 or newer, the first with aarch64 boot support).
+With Docker Desktop running:
+
+```bash
+./tools/build-in-docker.sh        # out/starch-YYYY.MM.DD-aarch64.iso
+```
+
+It needs about 15GB for its work volume, `starch-work`. On a native Arch
+Linux ARM machine, `./build-all.sh` works as on x86, and `./build.sh --check`
+prints how to build archiso there.
+
+What differs from the x86 ISO, all of it in `build.sh` and
+`installer/starch-backend` behind a test of `uname -m`:
+
+| | x86_64 | aarch64 |
+|---|---|---|
+| Packages from | Arch: core, extra | Arch Linux ARM: core, extra, alarm, aur |
+| Kernel | `linux`, booted as `/vmlinuz-linux` | `linux-aarch64`, booted as `/Image` |
+| pacstrap adds | the CPU's microcode | `archlinuxarm-keyring`, which nothing depends on |
+| Boot | UEFI, and BIOS for the live medium | UEFI only |
+| Intel MacBook support | Broadcom wl, its bluetooth firmware | none; a VM has no such hardware |
+| Graphics on the medium | every vendor | virtio-gpu and VMware's, which `install.sh` calls virtual |
+
+`tools/deploy-web.sh` publishes whichever ISOs are in `out/` and links the
+other architecture to what the bucket already has, so it runs from either
+build machine. The page's Apple silicon section stays hidden until an aarch64
+ISO has been published.
+
 ## What the ISO is
 
 A full-screen text installer that needs no network. The medium boots straight
@@ -185,7 +226,9 @@ it needs.
 
 The boot entries name `/vmlinuz-linux` and `/initramfs-linux.img`, the files
 mkinitcpio's pacman hooks rewrite on every kernel upgrade, so `pacman -Syu`
-never leaves the machine booting a kernel it has deleted the modules of.
+never leaves the machine booting a kernel it has deleted the modules of. On
+aarch64 the kernel is `/Image`, which `linux-aarch64` installs into `/boot`
+itself and an upgrade replaces in place.
 Emergency mode opens a shell even though root has no password.
 
 ## How the profile is put together
@@ -227,5 +270,7 @@ bootloader configs whenever `archiso` itself is updated.
   on a GPT disk. Nothing is ever resized.
 - `test-boot.sh` needs a display for the graphical mode. `--monitor` drops back
   to a plain framebuffer, because QEMU cannot screenshot a GL surface.
+- `test-boot.sh` boots the x86_64 ISO only. Test the aarch64 one in UTM or
+  VMware Fusion on the Mac.
 - The Broadcom driver is chosen from a list of eight PCI IDs. Anything else is
   left to the in-kernel drivers, which handle most modern Broadcom parts.

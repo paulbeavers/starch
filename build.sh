@@ -384,10 +384,12 @@ done
 # is dead weight in the squashfs at best.
 find "$DEST" -name __pycache__ -type d -exec rm -rf {} + 2>/dev/null || true
 
-# The payload is source, so anything near a megabyte means something large got
-# swept in — exactly the failure this replaced.
+# The payload is source and the wallpapers, so anything much past their size
+# means something large got swept in — exactly the failure this replaced. The
+# wallpapers are most of it: about 9MB since Starch Orbit came in three renders
+# (2026-12-11), so the line is 20MB, far under a swept-in build.
 size_kb=$(du -sk "$DEST" | cut -f1)
-[[ $size_kb -lt 5120 ]] || die "embedded payload is ${size_kb}KB — something large was included"
+[[ $size_kb -lt 20480 ]] || die "embedded payload is ${size_kb}KB — something large was included"
 ok "embedded the repo at /usr/local/share/lucent (${size_kb}KB)"
 
 # ── boot splash ───────────────────────────────────────────────────────────────

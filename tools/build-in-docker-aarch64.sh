@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Build the aarch64 ISO on an Apple silicon Mac, in Docker.
 #
-#     ./tools/build-in-docker.sh              build out/starch-*-aarch64.iso
-#     ./tools/build-in-docker.sh --check      any build.sh option is passed on
-#     ./tools/build-in-docker.sh --shell      a root shell in the build container
-#     ./tools/build-in-docker.sh --rebuild    remake both images first
+#     ./tools/build-in-docker-aarch64.sh            build out/starch-*-aarch64.iso
+#     ./tools/build-in-docker-aarch64.sh --check    any build.sh option is passed on
+#     ./tools/build-in-docker-aarch64.sh --shell    a root shell in the build container
+#     ./tools/build-in-docker-aarch64.sh --rebuild  remake both images first
+#
+# ./build-all-aarch64.sh runs this on a Mac; call it directly for the options.
 #
 # archiso needs Linux, and builds for the machine it runs on. Docker Desktop on
 # Apple silicon runs an aarch64 Linux, so a privileged Arch Linux ARM container
@@ -14,7 +16,7 @@
 #   starch-alarm-base   ALARM's own root filesystem, imported as it is, after
 #                       its signature is checked against the ALARM build key.
 #   starch-builder      that, with archiso and build.sh's tools; Dockerfile in
-#                       tools/docker/.
+#                       tools/docker-aarch64/.
 #
 # The checkout is mounted at /starch and the ISO lands in out/ as usual. The
 # work directory is a Docker volume, starch-work, not the checkout: macOS
@@ -92,7 +94,7 @@ fi
 # ── the build machine ─────────────────────────────────────────────────────────
 if [[ $REBUILD -eq 1 ]] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
     step "Build container (archiso, built from Arch's PKGBUILD)"
-    docker build -t "$IMAGE" "$HERE/tools/docker" || die "the build image failed"
+    docker build -t "$IMAGE" "$HERE/tools/docker-aarch64" || die "the build image failed"
     ok "$IMAGE"
 fi
 

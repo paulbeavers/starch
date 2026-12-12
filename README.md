@@ -47,17 +47,23 @@ The desktop half — `install.sh` and the Hyprland configuration — lives in it
 own repository and is pinned here as a submodule:
 
 ```
-build.sh              assembles the archiso profile and runs mkarchiso
+build-all-x86_64.sh   builds the PC ISO, start to finish, on an x86_64 Arch machine
+build-all-aarch64.sh  builds the Apple silicon VM ISO, on a Mac (in Docker) or
+                      an Arch Linux ARM machine
+build.sh              assembles the archiso profile and runs mkarchiso; both
+                      of the above call it
 extract-packages.sh   derives the package list from the submodule's install.sh
 installer/            the installer: starch_installer (the Textual front end),
                       starch-backend (the install), starch-install and
                       starch-session (launchers); broadcom-live, for the
                       medium's own wireless
 splash/               the Plymouth theme both boots wear
-tools/build-aur.sh    builds what the official repos do not carry
+tools/build-aur-x86_64.sh  builds what the official repos do not carry
+tools/build-in-docker-aarch64.sh, tools/docker-aarch64/
+                      the Arch Linux ARM build container, for Macs
 test-boot.sh          boots the result in QEMU
 lucent/               submodule: the desktop install and config
-localrepo/            built packages (gitignored; make it with build-aur.sh)
+localrepo/            built packages (gitignored; make it with build-aur-x86_64.sh)
 ```
 
 Splitting them keeps the desktop usable on its own — clone that repo and run
@@ -95,12 +101,21 @@ git add lucent && git commit -m "Bump lucent"
 
 ## Build
 
+One script per ISO, named for the architecture it builds:
+
 ```bash
-sudo pacman -S archiso base-devel   # once
-./build-all.sh                      # everything, in the right order
+./build-all-x86_64.sh     # the PC ISO, on an x86_64 Arch machine
+./build-all-aarch64.sh    # the Apple silicon VM ISO, on a Mac or an Arch Linux ARM machine
 ```
 
-`build-all.sh` takes no options — it runs the two builds in order and stops at
+Each refuses, and names the other, on a machine that cannot build it, and says
+what to install when something is missing. On a PC that is, once:
+
+```bash
+sudo pacman -S archiso base-devel
+```
+
+`build-all-x86_64.sh` takes no options — it runs the two builds in order and stops at
 the first failure. It also checks out the `lucent` submodule if you
 cloned without `--recurse-submodules`. Run it as yourself: `makepkg` refuses to
 run as root, so the script calls `sudo` for the ISO step alone and asks then.
@@ -112,7 +127,7 @@ repositories — the Broadcom bluetooth firmware for Intel MacBooks — so it is
 built first into `localrepo/`, and `build.sh` refuses to start without it.
 `localrepo/` is gitignored because it holds built packages rather than source,
 so a fresh clone has to build it before its first ISO. Both scripts skip it
-when it is already built; `./tools/build-aur.sh --force` rebuilds anyway.
+when it is already built; `./tools/build-aur-x86_64.sh --force` rebuilds anyway.
 
 Everything else — including, perhaps surprisingly, `broadcom-wl-dkms` — comes
 from the official repositories.
@@ -155,12 +170,14 @@ is `arch=any`; it needs 91 or newer, the first with aarch64 boot support).
 With Docker Desktop running:
 
 ```bash
-./tools/build-in-docker.sh        # out/starch-YYYY.MM.DD-aarch64.iso
+./build-all-aarch64.sh        # out/starch-YYYY.MM.DD-aarch64.iso
 ```
 
-It needs about 15GB for its work volume, `starch-work`. On a native Arch
-Linux ARM machine, `./build-all.sh` works as on x86, and `./build.sh --check`
-prints how to build archiso there.
+On a Mac it hands off to `tools/build-in-docker-aarch64.sh`, which takes the
+options (`--shell`, `--rebuild`, and anything for `build.sh`). It needs about
+15GB for its work volume, `starch-work`. On a native Arch Linux ARM machine
+the same script builds directly, and `./build.sh --check` prints how to build
+archiso there. The date in the name is UTC's.
 
 What differs from the x86 ISO, all of it in `build.sh` and
 `installer/starch-backend` behind a test of `uname -m`:
@@ -243,7 +260,7 @@ the worst possible place to find out.
 |---|---|
 | Live system | releng, plus Textual, kmscon, the disk tools and the splash |
 | Offline repository | `extract-packages.sh` (from `install.sh`) and the installer's own list, resolved by pacman at build time |
-| AUR packages | `localrepo/`, built by `tools/build-aur.sh` |
+| AUR packages | `localrepo/`, built by `tools/build-aur-x86_64.sh` |
 | The installer | `installer/` — Textual front end, bash back end |
 | The desktop repo | the `lucent` submodule, by allowlist |
 | Boot behaviour | tty1 runs the installer; other VTs are root shells |

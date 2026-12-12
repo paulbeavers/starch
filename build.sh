@@ -37,7 +37,7 @@ RELENG="${RELENG:-/usr/share/archiso/configs/releng}"
 WORK="${WORK:-$HERE/work}"
 PROFILE="$WORK/profile"
 OUT="${OUT:-$HERE/out}"
-# Where tools/build-aur.sh leaves the packages that are not in the official
+# Where tools/build-aur-x86_64.sh leaves the packages that are not in the official
 # repositories.
 LOCALREPO="${LOCALREPO:-$HERE/localrepo}"
 LOCALDB=starch-local
@@ -280,7 +280,7 @@ ok "live package list ($(wc -l < "$PKGLIST") packages)"
 
 # ── the local repo, for what the AUR has and Arch does not ────────────────────
 # One package: the Broadcom bluetooth firmware for Intel MacBooks.
-# tools/build-aur.sh builds it into localrepo/. The medium does not install it;
+# tools/build-aur-x86_64.sh builds it into localrepo/. The medium does not install it;
 # it rides along as a repository the installer offers to pacstrap on Apple
 # hardware.
 #
@@ -294,15 +294,15 @@ ok "live package list ($(wc -l < "$PKGLIST") packages)"
 USE_LOCALREPO=0
 [[ $ARCH == x86_64 ]] && USE_LOCALREPO=1
 aur_missing=()
-(( USE_LOCALREPO )) && for _p in $(sed -n '/^AUR_PACKAGES=(/,/^)/p' "$HERE/tools/build-aur.sh" \
+(( USE_LOCALREPO )) && for _p in $(sed -n '/^AUR_PACKAGES=(/,/^)/p' "$HERE/tools/build-aur-x86_64.sh" \
             | sed '1d;$d' | awk '{print $1}'); do
     compgen -G "$LOCALREPO/$_p-*.pkg.tar.*" >/dev/null || aur_missing+=("$_p")
 done
 if [[ ${#aur_missing[@]} -gt 0 ]]; then
     if [[ $ASSEMBLE_ONLY -eq 1 ]]; then
-        warn "not built: ${aur_missing[*]} — run ./tools/build-aur.sh before the real build"
+        warn "not built: ${aur_missing[*]} — run ./tools/build-aur-x86_64.sh before the real build"
     else
-        die "not built: ${aur_missing[*]}. Run:  ./tools/build-aur.sh"
+        die "not built: ${aur_missing[*]}. Run:  ./tools/build-aur-x86_64.sh"
     fi
 fi
 
@@ -870,7 +870,7 @@ cp "$LOCALREPO"/*.pkg.tar.* "$LOCAL_DIR/"
 # repo-add writes starch-local.db as a symlink to the .db.tar.zst; cp follows
 # it, so the medium gets a plain file under the name pacman asks for.
 cp "$LOCALREPO/$LOCALDB".db "$LOCALREPO/$LOCALDB".files "$LOCAL_DIR/" \
-    || die "localrepo/ has no $LOCALDB database — run ./tools/build-aur.sh"
+    || die "localrepo/ has no $LOCALDB database — run ./tools/build-aur-x86_64.sh"
 fi
 rm -f "$REPO_DIR"/*.part
 

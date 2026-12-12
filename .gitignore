@@ -4,7 +4,7 @@
 /work-assemble/
 /out/
 /.vm/
-# Built by tools/build-aur.sh — packages and a repo database, not source.
+# Built by tools/build-aur-x86_64.sh — packages and a repo database, not source.
 /localrepo/
 /.build-aur/
 /.build-calamares/

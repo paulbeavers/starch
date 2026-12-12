@@ -12,8 +12,8 @@
 # Run it as yourself, not as root: makepkg refuses to run as root and calls
 # sudo itself for the dependencies it needs.
 #
-#     ./tools/build-aur.sh              build anything missing or out of date
-#     ./tools/build-aur.sh --force      rebuild everything
+#     ./tools/build-aur-x86_64.sh              build anything missing or out of date
+#     ./tools/build-aur-x86_64.sh --force      rebuild everything
 set -euo pipefail
 
 # Package, and why it is here.

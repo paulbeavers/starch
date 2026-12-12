@@ -1,5 +1,5 @@
 # The aarch64 build machine, as a container: Arch Linux ARM with archiso.
-# tools/build-in-docker.sh makes the base image from ALARM's signed root
+# tools/build-in-docker-aarch64.sh makes the base image from ALARM's signed root
 # filesystem and builds this on top. See that script.
 FROM starch-alarm-base
 

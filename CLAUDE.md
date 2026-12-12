@@ -58,8 +58,12 @@ silent: the build looks perfect and ships a desktop from weeks ago.
 
 ## Build
 
-`./build-all.sh` from a clean clone: it checks out the submodule, builds the
-AUR packages and then the ISO, in that order. `./build.sh --assemble` builds the
+`./build-all-x86_64.sh` from a clean clone builds the PC ISO: it checks out
+the submodule, builds the AUR packages and then the ISO, in that order.
+`./build-all-aarch64.sh` builds the Apple silicon VM ISO, in Docker on a Mac.
+Each refuses on a machine that cannot build its ISO. Scripts in `tools/` that
+serve one architecture carry its name too; `build.sh` serves both and branches
+on `uname -m`, so a fix lands in both ISOs. `./build.sh --assemble` builds the
 profile with no root in seconds, which is the cheap way to check what would go
 on the medium: diff `work-assemble/profile` against
 `/usr/share/archiso/configs/releng`. It skips the offline repository, which
@@ -308,12 +312,12 @@ silicon" has the table of differences. What is not visible from the code:
   fails the sync.
 - **ALARM's mirrorlist ships with its geo mirror enabled**; the installer
   leaves it as it is. `geo.mirror.pkgbuild.com` has no aarch64.
-- **No AUR packages, no Broadcom, no microcode on aarch64.** `build-aur.sh`
+- **No AUR packages, no Broadcom, no microcode on aarch64.** `build-aur-x86_64.sh`
   exits, build.sh has no `starch-local`, the installer never offers it.
 - Checked against ALARM's databases on 2026-12-07, by resolving every list
   with its dependencies: everything in `install.sh`, the pacstrap list and the
   live list exists, about 700 packages, all from core and extra.
-- **Built in Docker on the Mac**, by `tools/build-in-docker.sh`: a privileged
+- **Built in Docker on the Mac**, by `tools/build-in-docker-aarch64.sh`: a privileged
   container made from ALARM's signed root filesystem, with archiso built from
   Arch's PKGBUILD. An ALARM VM as build host was tried first and abandoned
   (the console froze in Fusion). pacman 7's download sandbox fails under

@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
-# Build everything, from a fresh clone to a bootable ISO.
+# Build the PC ISO, from a fresh clone to a bootable image.
 #
 #     git clone --recurse-submodules https://github.com/paulbeavers/starch.git
 #     cd starch
-#     ./build-all.sh
+#     ./build-all-x86_64.sh
+#
+# It runs on an x86_64 Arch Linux machine and nowhere else: archiso builds for
+# the machine it runs on and does not cross-build. The ISO for Apple silicon
+# virtual machines is ./build-all-aarch64.sh's.
 #
 # There are two builds and the order between them matters. The AUR packages
 # have to exist before build.sh can put them in the medium's offline
 # repository, and it refuses to start without them.
 #
 # No options. The two scripts underneath have their own if you need them:
-# ./tools/build-aur.sh --force rebuilds the AUR packages, ./build.sh --check
+# ./tools/build-aur-x86_64.sh --force rebuilds the AUR packages, ./build.sh --check
 # and --assemble inspect without building.
 #
 # Run it as yourself. makepkg refuses to run as root, so this calls sudo for
 # the ISO step alone and asks then.
 #
-# It builds for the machine it runs on: an x86_64 Arch machine makes the PC
-# ISO, an aarch64 Arch Linux ARM machine (a VM on an Apple silicon Mac) makes
-# the one for Apple silicon virtual machines.
 set -euo pipefail
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,21 +33,22 @@ die()  { printf '\n%sERROR:%s %s\n' "$C_R" "$C_0" "$*" >&2; exit 1; }
 
 step "Checking prerequisites"
 
+[[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] \
+    || die "this builds the PC ISO and needs an x86_64 Arch Linux machine; this is $(uname -s) on $(uname -m).
+    For the Apple silicon VM ISO, run ./build-all-aarch64.sh"
+command -v pacman >/dev/null \
+    || die "this needs Arch Linux (pacman and archiso); this Linux has no pacman"
+
 [[ $EUID -ne 0 ]] || die "run this as yourself, not with sudo — makepkg refuses to run as root. It asks for your password when it needs it."
 
-ARCH="$(uname -m)"
 missing=()
 command -v git       >/dev/null || missing+=(git)
 command -v makepkg   >/dev/null || missing+=(base-devel)
 [[ ${#missing[@]} -eq 0 ]] || die "not installed: ${missing[*]}
     sudo pacman -S --needed ${missing[*]}"
-if ! command -v mkarchiso >/dev/null; then
-    [[ $ARCH == x86_64 ]] && die "not installed: archiso
+command -v mkarchiso >/dev/null || die "not installed: archiso
     sudo pacman -S --needed archiso"
-    # Arch Linux ARM has no archiso; build.sh says how to build Arch's.
-    ./build.sh --check >/dev/null
-fi
-ok "git, base-devel and archiso are present, building for $ARCH"
+ok "git, base-devel and archiso are present"
 
 # A plain `git clone` leaves the submodule empty, and the desktop half lives
 # there. Fix it rather than complain about it.
@@ -68,8 +70,8 @@ fi
 # ── the AUR packages ──────────────────────────────────────────────────────────
 # Skips whatever is already in localrepo, so this is seconds on a re-run and
 # about twenty minutes on a cold one.
-step "AUR packages (Broadcom bluetooth firmware, x86_64 only)"
-./tools/build-aur.sh
+step "AUR packages (Broadcom bluetooth firmware)"
+./tools/build-aur-x86_64.sh
 
 # ── the ISO ───────────────────────────────────────────────────────────────────
 step "The ISO"
@@ -80,18 +82,6 @@ step "Done"
 newest="$(ls -t out/*.iso 2>/dev/null | head -1 || true)"
 [[ -n $newest ]] || die "the build reported success but no ISO is in out/"
 ok "$newest ($(du -h "$newest" | cut -f1))"
-if [[ $ARCH == aarch64 ]]; then
-cat <<NOTE
-
-    Boot it in a new UTM or VMware Fusion virtual machine on an Apple silicon
-    Mac: Linux, 64-bit Arm, UEFI, as the CD/DVD. 4 GB of memory and a 40 GB
-    disk are a comfortable minimum.
-
-    The name carries today's date. Check the timestamp rather than the
-    filename — two builds on the same day share a name.
-NOTE
-exit 0
-fi
 cat <<NOTE
 
     Try it without burning anything:  ./test-boot.sh

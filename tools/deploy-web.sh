@@ -34,8 +34,21 @@ HOST="${STARCH_HOST:-starch.pbcs.io}"
 # other to what the bucket already has. The page's aarch64 section is taken
 # out while the bucket has no aarch64 ISO.
 ARCHES=(x86_64 aarch64)
-declare -A ISO ISO_KEY VERSION
 latest_key() { echo "starch-latest-$1.iso"; }
+
+# Runs on macOS's bash 3.2 and BSD tools as well as on Linux, since the
+# aarch64 ISO is built on a Mac: no associative arrays, no GNU-only sed.
+# Per-architecture values are plain variables, ISO_x86_64 and so on, through
+# these two.
+put() { printf -v "${1}_${2}" '%s' "$3"; }        # put ISO x86_64 /path
+get() { local n="${1}_${2}"; printf '%s' "${!n:-}"; }
+# sed -i differs between GNU and BSD; a temp file and a rename work on both.
+sed_i() { sed -E "$1" "$2" > "$2.tmp" && mv "$2.tmp" "$2"; }
+sha256() {
+    if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi \
+        | cut -d' ' -f1
+}
+ISO_COUNT=0
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 WEB="$HERE/web"
@@ -82,10 +95,11 @@ for a in "${ARCHES[@]}"; do
     # rather than littering the bucket with 3GB objects.
     v="$(basename "$iso" | sed -nE 's/^starch-([0-9]{4})\.([0-9]{2})\..*/\1.\2/p')"
     [[ -n $v ]] || die "cannot read a version from $(basename "$iso")"
-    ISO[$a]="$iso"; VERSION[$a]="$v"; ISO_KEY[$a]="starch-${v}-${a}.iso"
+    put ISO "$a" "$iso"; put VERSION "$a" "$v"; put ISO_KEY "$a" "starch-${v}-${a}.iso"
+    ISO_COUNT=$((ISO_COUNT + 1))
     ok "ISO: $(basename "$iso") ($(du -h "$iso" | cut -f1)) — release $v"
 done
-if [[ $DO_ISO -eq 1 && ${#ISO[@]} -eq 0 ]]; then
+if [[ $DO_ISO -eq 1 && $ISO_COUNT -eq 0 ]]; then
     die "no ISO in $OUT — build one first, or pass --no-iso"
 fi
 
@@ -94,14 +108,14 @@ fi
 # latest alias, as it always has; aarch64 with nothing published has no
 # section on the page at all.
 for a in "${ARCHES[@]}"; do
-    [[ -n ${ISO_KEY[$a]:-} ]] && continue
+    [[ -n $(get ISO_KEY "$a") ]] && continue
     k="$(aws s3 ls "s3://$BUCKET/" 2>/dev/null \
         | awk '{print $4}' | grep -E "^starch-[0-9]{4}\\.[0-9]{2}-$a\\.iso\$" \
         | sort | tail -1 || true)"
     [[ -z $k && $a == x86_64 ]] && k="$(latest_key "$a")"
     [[ -n $k ]] || { ok "$a: nothing published, its section is left out"; continue; }
-    ISO_KEY[$a]="$k"
-    VERSION[$a]="$(sed -nE "s/^starch-([0-9]{4}\\.[0-9]{2})-$a\\.iso\$/\\1/p" <<<"$k")"
+    put ISO_KEY "$a" "$k"
+    put VERSION "$a" "$(sed -nE "s/^starch-([0-9]{4}\\.[0-9]{2})-$a\\.iso\$/\\1/p" <<<"$k")"
     ok "$a: linking to $k, already published"
 done
 
@@ -124,12 +138,12 @@ fi
 
 # ── the ISO ──────────────────────────────────────────────────────────────────
 for a in "${ARCHES[@]}"; do
-    [[ -n ${ISO[$a]:-} ]] || continue
-    iso="${ISO[$a]}"; key="${ISO_KEY[$a]}"; LATEST_KEY="$(latest_key "$a")"
+    [[ -n $(get ISO "$a") ]] || continue
+    iso="$(get ISO "$a")"; key="$(get ISO_KEY "$a")"; LATEST_KEY="$(latest_key "$a")"
     step "ISO, $a"
     local_sum=""
     if [[ $DRY -eq 0 ]]; then
-        local_sum="$(sha256sum "$iso" | cut -d' ' -f1)"
+        local_sum="$(sha256 "$iso")"
     fi
 
     # Compare against the checksum uploaded beside the last one rather than
@@ -170,7 +184,7 @@ for a in "${ARCHES[@]}"; do
             --cache-control "public, max-age=3600" --only-show-errors
         run aws s3 cp "s3://$BUCKET/$key.sha256" "s3://$BUCKET/$LATEST_KEY.sha256" \
             --content-type text/plain --cache-control "public, max-age=300" --only-show-errors
-        ok "$LATEST_KEY points at ${VERSION[$a]}"
+        ok "$LATEST_KEY points at $(get VERSION "$a")"
     fi
 done
 
@@ -183,32 +197,33 @@ stage="$(mktemp -d)"; trap 'rm -rf "$stage"' EXIT
 cp -r "$WEB"/. "$stage"/
 # The release label each architecture's links carry. Not overlapping strings,
 # so neither replacement can eat part of the other.
-declare -A VERSION_TOKEN=([x86_64]=RELEASE-VERSION [aarch64]=ARM-RELEASE)
+version_token() { case $1 in x86_64) echo RELEASE-VERSION ;; aarch64) echo ARM-RELEASE ;; esac; }
 for a in "${ARCHES[@]}"; do
-    if [[ -z ${ISO_KEY[$a]:-} ]]; then
-        sed -i "/<!-- ARCH $a -->/,/<!-- \/ARCH $a -->/d" "$stage/index.html"
+    if [[ -z $(get ISO_KEY "$a") ]]; then
+        sed_i "/<!-- ARCH $a -->/,/<!-- \/ARCH $a -->/d" "$stage/index.html"
         continue
     fi
-    iso_url="https://$HOST/${ISO_KEY[$a]}"
+    iso_url="https://$HOST/$(get ISO_KEY "$a")"
     sum_placeholder="https://REPLACE-ME.s3.amazonaws.com/starch-$a.iso.sha256"
     placeholder="https://REPLACE-ME.s3.amazonaws.com/starch-$a.iso"
     if grep -q "$placeholder" "$stage/index.html"; then
         # The checksum link first: it contains the ISO URL as a prefix, so
         # replacing the shorter string first would leave "…iso.sha256" mangled.
-        sed -i "s|$sum_placeholder|$iso_url.sha256|g" "$stage/index.html"
-        sed -i "s|$placeholder|$iso_url|g" "$stage/index.html"
+        sed_i "s|$sum_placeholder|$iso_url.sha256|g" "$stage/index.html"
+        sed_i "s|$placeholder|$iso_url|g" "$stage/index.html"
         ok "$a download links point at $iso_url"
     else
         warn "no $a placeholder in index.html — its links left as they are"
     fi
-    token="${VERSION_TOKEN[$a]}"
+    token="$(version_token "$a")"
+    ver="$(get VERSION "$a")"
     if grep -q "$token" "$stage/index.html"; then
-        sed -i "s|$token|${VERSION[$a]:-current}|g" "$stage/index.html"
-        ok "$a labelled release ${VERSION[$a]:-current}"
+        sed_i "s|$token|${ver:-current}|g" "$stage/index.html"
+        ok "$a labelled release ${ver:-current}"
     fi
 done
 # The markers themselves are comments, but nothing reading the page needs them.
-sed -i '/<!-- \/\?ARCH [a-z0-9_]* -->/d' "$stage/index.html"
+sed_i '/<!-- \/?ARCH [a-z0-9_]* -->/d' "$stage/index.html"
 
 # Assets get a long cache; the page itself must not be cached, or an edit is
 # invisible until it expires.
@@ -244,9 +259,9 @@ fi
 step "Done"
 printf '\n  Site      %s\n' "$site_url"
 for a in "${ARCHES[@]}"; do
-    [[ -n ${ISO_KEY[$a]:-} ]] || continue
+    [[ -n $(get ISO_KEY "$a") ]] || continue
     printf '  %-9s https://%s/%s  (latest: https://%s/%s)\n' \
-        "$a" "$HOST" "${ISO_KEY[$a]}" "$HOST" "$(latest_key "$a")"
+        "$a" "$HOST" "$(get ISO_KEY "$a")" "$HOST" "$(latest_key "$a")"
 done
 cat <<EOF
 

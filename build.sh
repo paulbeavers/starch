@@ -58,7 +58,13 @@ case $ARCH in
 esac
 
 ISO_NAME="starch"
-ISO_LABEL="STARCH_$(date +%Y%m)"
+# The release this checkout builds: 2027.01, or 2026.12.1 for a patch to one
+# already out. The ISO's filename keeps the build date, so test builds can be
+# told apart; deploy-web.sh publishes it under the release.
+RELEASE="$(cat "$HERE/RELEASE" 2>/dev/null || true)"
+[[ $RELEASE =~ ^[0-9]{4}\.[0-9]{2}(\.[1-9][0-9]*)?$ ]] \
+    || { printf 'ERROR: RELEASE should hold a release such as 2027.01, not "%s"\n' "$RELEASE" >&2; exit 1; }
+ISO_LABEL="STARCH_${RELEASE//./}"
 ISO_PUBLISHER="starch <https://github.com/paulbeavers/lucent>"
 ISO_APPLICATION="starch — Arch + Hyprland install medium"
 
@@ -123,7 +129,7 @@ PKGLIST="$PROFILE/packages.$ARCH"
 _git() { git -c safe.directory='*' "$@" 2>/dev/null; }
 if _s="$(_git -C "$HERE" rev-parse --short=12 HEAD)" \
    && _l="$(_git -C "$REPO" rev-parse --short=12 HEAD)"; then
-    ISO_APPLICATION+=" starch $_s lucent $_l"
+    ISO_APPLICATION+=" starch $_s lucent $_l release $RELEASE"
     [[ -z $(_git -C "$HERE" status --porcelain --untracked-files=no --ignore-submodules=all) \
        && -z $(_git -C "$REPO" status --porcelain) ]] || ISO_APPLICATION+=" modified"
 fi
@@ -210,6 +216,7 @@ if [[ $CHECK_ONLY -eq 1 ]]; then
     echo "    work dir     : $WORK"
     echo "    output       : $OUT/${ISO_NAME}-*.iso"
     echo "    tty1         : root autologin, straight into the installer"
+    echo "    release      : $RELEASE"
     echo "    label        : $ISO_LABEL"
     echo "    architecture : $ARCH"
     printf '\n    Build with:  sudo %s\n\n' "$0"

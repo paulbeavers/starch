@@ -175,7 +175,7 @@ is `arch=any`; it needs 91 or newer, the first with aarch64 boot support).
 With Docker Desktop running:
 
 ```bash
-./build-all-aarch64.sh        # out/starch-YYYY.MM.DD-aarch64.iso
+./build-all-aarch64.sh        # out/starch-RELEASE-YYYYMMDD-aarch64.iso
 ```
 
 On a Mac it hands off to `tools/build-in-docker-aarch64.sh`, which takes the

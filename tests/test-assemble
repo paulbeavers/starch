@@ -25,6 +25,8 @@ for arch in x86_64 aarch64; do
     # shellcheck disable=SC1091
     source "$P/profiledef.sh"
 
+    # shellcheck disable=SC2154
+    check "$arch: named by release and date" eval '[[ $iso_version =~ ^$(<RELEASE)-20[0-9]{6}$ ]]'
     for script in "${!file_permissions[@]}"; do
         # archiso's own are its business.
         [[ $script == *starch* || $script == *lucent* ]] || continue

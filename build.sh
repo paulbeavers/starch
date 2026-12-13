@@ -283,6 +283,8 @@ ok "lucent, at /usr/local/share/lucent ($(du -sh "$DEST" | cut -f1))"
 {
     printf '\n# starch\niso_name=starch\niso_label=%q\niso_application=%q\n' \
         "STARCH_${RELEASE//./}" "$ISO_APPLICATION"
+    # In the filename: the release, then the build date archiso put there.
+    printf 'iso_version="%s-${iso_version//./}"\n' "$RELEASE"
     cat <<'DEF'
 iso_publisher="starch <https://github.com/paulbeavers/lucent>"
 file_permissions+=(

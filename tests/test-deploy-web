@@ -24,7 +24,7 @@ git remote add origin "$T/origin"; git push -qu origin main
 mkdir out
 
 make_iso() {    # make_iso <arch> <release> [blocks the volume claims]
-    local f="out/starch-2027.01.02-$1.iso" label
+    local f="out/starch-2027.01-20270102-$1.iso" label
     label="STARCH _ MEDIUM STARCH $(git rev-parse --short=12 HEAD | tr a-f A-F) LUCENT 0123456789AB RELEASE $2"
     head -c 65536 /dev/urandom > "$f"
     printf '%-128s' "$label" | dd of="$f" bs=1 seek=$((32768 + 574)) conv=notrunc status=none

@@ -241,7 +241,8 @@ them a question about a build costs seconds rather than a boot cycle.
 `./test-boot.sh --monitor` boots the newest ISO with the QEMU monitor on a
 socket.
 
-**The ISO filename carries the date.** More than one debugging session has gone
+**The ISO filename carries the release and the build date**
+(`starch-2027.01-20261213-x86_64.iso`). More than one debugging session has gone
 into a bug that was fixed the day before, on a stick that was burned from
 yesterday's file. Check the name against `ls -t out/`.
 
@@ -279,8 +280,8 @@ the public key and the only setting; README's "Signing" has how to make it and
 how to copy its secret half to the other machine.
 
 **The release is the `RELEASE` file, not the build date.** `build.sh` writes it
-into the ISO's label and `deploy-web.sh` reads it back; the ISO's filename
-keeps the build date. A release is tagged in both repos without the century
+into the ISO's label, which `deploy-web.sh` reads back, and into its filename
+before the build date. A release is tagged in both repos without the century
 (`26.12` for `2026.12`) when it is published, and `RELEASE` on `main` then
 moves to the next one. An ISO of a tagged release that is not what was tagged
 is refused. `latest` and the page follow the newest release, not the last one

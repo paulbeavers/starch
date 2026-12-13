@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# What the page says that the code can contradict.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+fails=0
+check() {       # check <what> <command>...
+    local what="$1"; shift
+    if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; fails=$((fails + 1)); fi
+}
+
+themes="$(find lucent/config/hypr/themes -name '*.theme' | wc -l)"
+check "the page counts $themes themes" grep -q "<td>$themes, switched live" web/index.html
+while read -r file; do
+    check "web/$file exists" test -f "web/$file"
+done < <(grep -oE '(href|src)="[^":#@]+"' web/index.html | cut -d'"' -f2 | sort -u)
+exit $((fails > 0))

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# The ISO's profile for both architectures, as far as it goes without root.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+command -v mkarchiso >/dev/null || { echo "SKIP test-assemble: archiso is not installed"; exit 0; }
+
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+fails=0
+check() {       # check <what> <command>...
+    local what="$1"; shift
+    if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; fails=$((fails + 1)); fi
+}
+
+for arch in x86_64 aarch64; do
+    # build.sh builds for the machine it is on, so tell it which that is.
+    mkdir -p "$T/$arch"
+    printf '#!/bin/sh\necho %s\n' "$arch" > "$T/$arch/uname"; chmod +x "$T/$arch/uname"
+    if ! WORK="$T/work" PATH="$T/$arch:$PATH" ./build.sh --assemble > "$T/log" 2>&1; then
+        cat "$T/log"; echo "FAIL  $arch: build.sh --assemble"; fails=$((fails + 1))
+        continue
+    fi
+    P="$(sed -nE 's/.*without the offline repository: //p' "$T/log")"
+    declare -A file_permissions=()
+    # shellcheck disable=SC1091
+    source "$P/profiledef.sh"
+
+    for script in "${!file_permissions[@]}"; do
+        # archiso's own are its business.
+        [[ $script == *starch* || $script == *lucent* ]] || continue
+        check "$arch: $script is there" test -e "$P/airootfs$script"
+    done
+    for script in $(cd "$P/airootfs" && find usr/local/bin usr/local/lib/starch -name '*starch-*' -type f); do
+        check "$arch: $script is executable" test "${file_permissions[/$script]:-}" = 0:0:755
+    done
+    check "$arch: UEFI menu waits 3 seconds" grep -qx 'timeout 3' "$P/efiboot/loader/loader.conf"
+    check "$arch: the splash is on" grep -q ' splash ' "$P/efiboot/loader/entries/01-archiso-linux.conf"
+    check "$arch: no sshd" test ! -e "$P/airootfs/etc/systemd/system/multi-user.target.wants/sshd.service"
+    # shellcheck disable=SC2154
+    if [[ $arch == aarch64 ]]; then
+        check "$arch: no x86 branch filter" test "${airootfs_image_tool_options[3]}" = arm64
+        check "$arch: the live keyring" grep -qx archlinuxarm-keyring "$P/packages.$arch"
+        check "$arch: ALARM's kernel" grep -qx linux-aarch64 "$P/packages.$arch"
+        check "$arch: no Arch kernel" eval "! grep -qx linux '$P/packages.$arch'"
+    else
+        check "$arch: the wireless driver" test -e "$P/airootfs/usr/local/lib/starch/broadcom-live"
+        check "$arch: BIOS menu waits 3 seconds" grep -qx 'TIMEOUT 30' "$P/syslinux/archiso_sys.cfg"
+    fi
+    unset file_permissions
+done
+exit $((fails > 0))

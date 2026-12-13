@@ -50,11 +50,9 @@ pacman -Qkk 2>/dev/null |
 # Files under /etc no package owns: everything an installer or a script wrote.
 # Machine identity and generated state are excluded by name.
 section "unowned files under /etc"
-find /etc -xdev \( -type f -o -type l \) 2>/dev/null | sort > /tmp/.manifest-etc.$$
-pacman -Qlq 2>/dev/null | grep '^/etc/' | sed 's|/$||' | sort -u > /tmp/.manifest-owned.$$
-comm -23 /tmp/.manifest-etc.$$ /tmp/.manifest-owned.$$ |
+comm -23 <(find /etc -xdev \( -type f -o -type l \) 2>/dev/null | sort) \
+         <(pacman -Qlq 2>/dev/null | grep '^/etc/' | sed 's|/$||' | sort -u) |
     grep -vE '^/etc/(machine-id|hostname|localtime|adjtime|\.pwd\.lock|\.updated|ld\.so\.cache|pacman\.d/gnupg/|ssl/certs/|ca-certificates/extracted/|systemd/system/.*\.wants/|systemd/user/.*\.wants/|NetworkManager/system-connections/|(passwd|group|shadow|gshadow|subuid|subgid)-?$)'
-rm -f /tmp/.manifest-etc.$$ /tmp/.manifest-owned.$$
 
 section "fstab (devices replaced by their type)"
 grep -vE '^\s*(#|$)' /etc/fstab | awk '{ $1 = "<dev>"; print }' | sort

@@ -1,0 +1,25 @@
+name: check
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    # Arch, for archiso and the bash, pacman and git the scripts run on.
+    container: archlinux:latest
+    steps:
+      # git before the checkout, or there is no submodule.
+      - run: pacman -Syu --noconfirm --needed archiso diffutils git gnupg python-pip shellcheck
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+      - run: git config --global --add safe.directory '*'
+      - run: pip install --break-system-packages textual==8.2.8
+      - name: shellcheck
+        run: shellcheck -x -S warning $(git grep -lE '^#!.*\bbash\b|^# shellcheck shell=bash')
+      - run: tests/run

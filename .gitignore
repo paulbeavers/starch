@@ -1,15 +1,12 @@
-# Build trees and output. mkarchiso's work dir is several GB and the ISO is
-# well over a gigabyte; neither belongs in the repository.
+# Build trees and output: several GB each.
 /work/
 /work-assemble/
 /out/
 /.vm/
-# Built by tools/build-aur-x86_64.sh — packages and a repo database, not source.
+# Built by tools/build-aur-x86_64.sh.
 /localrepo/
 /.build-aur/
-/.build-calamares/
 
-# Python bytecode from tools/.
 __pycache__/
 *.pyc
 
@@ -17,5 +14,3 @@ __pycache__/
 tools/vm-click/click
 tools/vm-click/vp.c
 tools/vm-click/vp-client.h
-# Bytecode from running the installer front end out of the checkout.
-__pycache__/

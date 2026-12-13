@@ -8,10 +8,8 @@
 #
 # ./build-all-aarch64.sh runs this on a Mac; call it directly for the options.
 #
-# archiso needs Linux, and builds for the machine it runs on. Docker Desktop on
-# Apple silicon runs an aarch64 Linux, so a privileged Arch Linux ARM container
-# there is an aarch64 Arch machine as far as build.sh is concerned, and it runs
-# unchanged. No VM to install, no console.
+# archiso builds for the machine it runs on, and an Arch Linux ARM container on
+# Apple silicon is an aarch64 Arch machine as far as build.sh is concerned.
 #
 #   starch-alarm-base   ALARM's own root filesystem, imported as it is, after
 #                       its signature is checked against the ALARM build key.
@@ -19,16 +17,16 @@
 #                       tools/docker-aarch64/.
 #
 # The checkout is mounted at /starch and the ISO lands in out/ as usual. The
-# work directory is a Docker volume, starch-work, not the checkout: macOS
-# filesystems are case-insensitive, and packages that ship two files differing
-# only in case (linux-api-headers has xt_CONNMARK.h and xt_connmark.h) cannot
-# be unpacked onto one. It holds 10-15GB; `docker volume rm starch-work`
-# reclaims it.
+# work directory is a Docker volume, not the checkout: macOS filesystems are
+# case-insensitive, and linux-api-headers has files differing only in case. It
+# holds 10-15GB; `docker volume rm starch-work` reclaims it.
 #
-# Runs on macOS's bash 3.2: nothing newer is used.
+# Runs on macOS's bash 3.2.
 set -euo pipefail
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tools/lib.sh
+source "$HERE/tools/lib.sh"
 ROOTFS_URL=http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
 # Arch Linux ARM Build System <builder@archlinuxarm.org>, the one key in the
 # archlinuxarm-trusted list of the archlinuxarm-keyring package.
@@ -36,11 +34,6 @@ ALARM_KEY=68B3537F39A313B3E574D06777193F152BDBE6A6
 BASE=starch-alarm-base
 IMAGE=starch-builder
 VOLUME=starch-work
-
-C_B=$'\e[1;34m'; C_G=$'\e[1;32m'; C_R=$'\e[1;31m'; C_0=$'\e[0m'
-step() { printf '\n%s==>%s %s\n' "$C_B" "$C_0" "$*"; }
-ok()   { printf '    %s✓%s %s\n' "$C_G" "$C_0" "$*"; }
-die()  { printf '\n%sERROR:%s %s\n' "$C_R" "$C_0" "$*" >&2; exit 1; }
 
 REBUILD=0
 SHELL_ONLY=0
@@ -70,10 +63,9 @@ if [[ $REBUILD -eq 1 ]] || ! docker image inspect "$BASE" >/dev/null 2>&1; then
         || die "could not download $ROOTFS_URL"
     curl -fsSL -o "$tmp/rootfs.tar.gz.sig" "$ROOTFS_URL.sig" \
         || die "could not download the signature"
-    # macOS has no gpg, so the check runs in Docker's official Debian image.
-    # The public key comes out of the tarball itself, which would prove
-    # nothing on its own — but the signature has to be valid under the
-    # fingerprint pinned above, and no substituted key can make that true.
+    # macOS has no gpg, so the check runs in Debian's image. The public key
+    # comes out of the tarball itself; what is trusted is the fingerprint
+    # pinned above, which the signature has to be valid under.
     docker run --rm -v "$tmp":/v debian:stable-slim bash -c "
         set -e
         apt-get -qq update >/dev/null
@@ -86,31 +78,28 @@ if [[ $REBUILD -eq 1 ]] || ! docker image inspect "$BASE" >/dev/null 2>&1; then
     " || die "the root filesystem's signature is not ALARM's build key ($ALARM_KEY)"
     ok "signed by the Arch Linux ARM build key"
     docker import "$tmp/rootfs.tar.gz" "$BASE" >/dev/null
-    rm -rf "$tmp"; trap - EXIT
+    # Before the exec below, which would skip the trap.
+    rm -r "${tmp:?}"; trap - EXIT
     ok "imported as $BASE"
-    REBUILD=1
 fi
 
 # ── the build machine ─────────────────────────────────────────────────────────
-if [[ $REBUILD -eq 1 ]] || ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-    step "Build container (archiso, built from Arch's PKGBUILD)"
-    docker build -t "$IMAGE" "$HERE/tools/docker-aarch64" || die "the build image failed"
-    ok "$IMAGE"
-fi
+# Docker's cache makes this quick when the Dockerfile has not changed. The month
+# is a build argument so that archiso, pacman and the keyring in the image are
+# at most that old.
+step "Build container (archiso, built from Arch's PKGBUILD)"
+docker build -t "$IMAGE" --build-arg MONTH="$(date +%Y-%m)" "$HERE/tools/docker-aarch64" \
+    || die "the build image failed"
+ok "$IMAGE"
 
 # ── the build ─────────────────────────────────────────────────────────────────
 # Privileged, because mkarchiso's pacstrap mounts proc, sys and dev in the
 # image it builds, and runs pacman's hooks in a chroot there.
-#
-# The submodule check in build.sh compares the pin and the checkout, both
-# here; the fetch from origin is skipped, because the container has no SSH
-# key for GitHub.
 run=(docker run --rm --privileged
      -v "$HERE":/starch
      -v "$VOLUME":/work
      -e WORK=/work/build
-     -e OUT=/starch/out
-     -e STARCH_SKIP_REMOTE_CHECK=1)
+     -e OUT=/starch/out)
 if [[ $SHELL_ONLY -eq 1 ]]; then
     exec "${run[@]}" -it "$IMAGE" bash
 fi

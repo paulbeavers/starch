@@ -9,15 +9,15 @@
 # and acts on how the front end exits: reboot, power off, or a shell.
 #
 # On kmscon (the medium's normal console) the font, size and palette are
-# kmscon's. On the plain Linux console — kmscon's fallback when it cannot
-# start — they are set here, because its own are an 8x16 bitmap font in CGA
-# colours: unreadable on a retina panel, and its blue is near-invisible.
+# kmscon's. On the plain Linux console, the fallback when kmscon cannot start,
+# they are set here: its own are unreadable on a retina panel.
 set -uo pipefail
 
 [[ $EUID -eq 0 ]] || exec sudo "$0" "$@"
 
 export PYTHONPATH=/usr/local/lib/starch${PYTHONPATH:+:$PYTHONPATH}
 
+# The connected panel's width in pixels, or nothing.
 panel_width() {
     local f w
     for f in /sys/class/drm/card*-*/status; do
@@ -28,13 +28,13 @@ panel_width() {
     w=$(cut -d, -f1 /sys/class/graphics/fb0/virtual_size 2>/dev/null)
     [[ $w =~ ^[0-9]+$ ]] && echo "$w"
 }
+w=$(panel_width)
+export STARCH_PANEL_WIDTH=${w:-0}       # starch-backend chooses the console font by it
 
 if [[ $TERM == linux ]]; then
-    # Terminus at 32px still gave 180 columns of small text on a 2880-wide
-    # panel; setfont -d doubles 24px to 48px, about 120x37 there.
-    w=$(panel_width)
-    if [[ -n $w && $w -ge 2560 ]]; then setfont -d ter-v24b 2>/dev/null
-    elif [[ -n $w && $w -ge 1920 ]]; then setfont ter-v32b 2>/dev/null
+    # Terminus stops at 32px, too small on a 2880-wide panel; -d doubles 24px.
+    if [[ $STARCH_PANEL_WIDTH -ge 2560 ]]; then setfont -d ter-v24b 2>/dev/null
+    elif [[ $STARCH_PANEL_WIDTH -ge 1920 ]]; then setfont ter-v32b 2>/dev/null
     fi
     # Catppuccin Mocha over the CGA palette, entry by entry (ESC ] P n rrggbb),
     # with starch's lavender in the magenta slots rather than pink.

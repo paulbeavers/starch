@@ -140,7 +140,7 @@ section > .wrap > p { max-width: var(--measure); color: var(--subtext); }
 
 section > .wrap > p strong { color: var(--text); font-weight: 600; }
 
-/* ── the four refusals ────────────────────────────────────────────────── */
+/* ── cards ────────────────────────────────────────────────────────────────── */
 
 .cards {
   display: grid;
@@ -204,9 +204,7 @@ pre {
   font-size: .87rem;
   line-height: 1.55;
   color: var(--text);
-  /* Deliberately not held to --measure. Prose wants a short line; a shell
-     command does not, and clipping one at 68ch hid the end of the dd line
-     behind a scrollbar — which is exactly the part worth reading. */
+  /* Not held to --measure, which would hide the end of a long command. */
 }
 
 /* The overflow scrollbar defaults to the platform's light one, which on this

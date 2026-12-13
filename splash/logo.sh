@@ -1,24 +1,17 @@
 #!/usr/bin/env bash
 # The mark over the wordmark.
 #
-#     ./logo.sh                       -> logo.png, 440px tall
+#     ./logo.sh                       -> theme/watermark.png, 440px tall
 #     HEIGHT=1100 ./logo.sh out.png    -> a bigger one, somewhere else
 #
-# The default is sized for a 1080p panel and no larger, because Plymouth draws
-# the watermark at its native size — it does not fit it to the screen — so an
-# image sized "large enough for anything" simply fills the display. It doubles
-# images on a hidpi output, which is why designing for 1080p is right rather
-# than a compromise.
-#
-# Anything that is *not* Plymouth wants it bigger, and scales it down itself:
-# hence HEIGHT.
+# Plymouth draws it at its native size, doubled on a hidpi output, so the
+# default is right for a 1080p panel.
 set -euo pipefail
 
 HEIGHT="${HEIGHT:-440}"
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-# Resolved before the cd below, or a relative path lands in the temp directory
-# and is thrown away with it.
-OUT="${1:-$HERE/logo.png}"
+# Before the cd below, which would change what a relative path means.
+OUT="${1:-$HERE/theme/watermark.png}"
 [[ $OUT == /* ]] || OUT="$PWD/$OUT"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -26,8 +19,6 @@ cd "$WORK"
 
 bash "$HERE/mark.sh" mark.png
 
-# Mono, because the whole desktop is mono, letterspaced so it reads as a mark
-# rather than as a word someone typed.
 magick -background none -fill '#cdd6f4' \
   -font 'JetBrains-Mono-ExtraBold' -pointsize 190 -kerning 26 \
   label:'starch' -trim +repage PNG32:word.png

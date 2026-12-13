@@ -59,15 +59,12 @@ ships a desktop from weeks ago. So nobody has to keep them in step by hand:
   starch, checks out the lucent it records, and stops if it cannot or if
   lucent's `main` has commits starch does not record. Then they re-exec
   themselves, since the update can replace them. `--no-update` skips it.
-- `build.sh` run directly only warns that origin has moved on. That warning was
-  all there was until 2026-12-12, when it scrolled past and an ISO nine lucent
-  commits old was published.
+- `build.sh` run directly only warns that origin has moved on.
 - `build.sh` writes both commits into the ISO's volume label (the application
   field, upper-cased, 128 characters), plus "modified" for uncommitted changes.
   `deploy-web.sh` reads it and refuses an ISO when anything that goes into one
-  has changed since. Keep the paths in `stale_reason` there in step with what
-  the build reads. ISOs from before this have no label, so are refused too,
-  unless they are already the published ones.
+  has changed since. `ISO_INPUTS` in `tools/lib.sh` is that list: everything
+  `build.sh` reads has to be in it.
 
 ## Build
 
@@ -83,21 +80,18 @@ on the medium: diff `work-assemble/profile` against
 `/usr/share/archiso/configs/releng`. It skips the offline repository, which
 needs root to download.
 
-`extract-packages.sh` reads the `PKGS_*` arrays out of `install.sh`, so a
-package added there lands in the medium's offline repository too. Never
-maintain a second list. The installer's own pacstrap list is the one exception,
-and it appears twice — `install_base` in `installer/starch-backend` and
-`offline_pkgs` in `build.sh`. Change both, or the installer asks the repository
-for a package it does not have.
-
-It reads them *by column*, with sed: only the Arch arrays, which start at
-column 0. `install.sh` also carries Fedora and Ubuntu lists, indented inside
-an `if`, and those are deliberately out of reach — the ISO is Arch, and an
-Ubuntu package name on the medium would be a build failure. So an Arch package
-has to go in at column 0 to land here, and a package added to the other two
-lists will not. After touching any of them, check the list did not move:
+`extract-packages.sh` sources lucent's `lib/packages-arch.sh`, which holds the
+Arch `PKGS_*` arrays and nothing else, so a package added there lands in the
+medium's offline repository too. Never maintain a second list. What pacstrap
+installs is in `installer/base-packages.sh`, which `starch-backend` and
+`build.sh` both source. After touching either, look at what moved:
 
     diff <(./extract-packages.sh) <previous output>
+
+`airootfs/` goes on the medium as it is, and `airootfs.x86_64/` on the PC one
+only. `build.sh` stops on a top-level entry in lucent, or a file in `installer/`,
+that it does not say to ship or to leave: `wallpapers/` and `defaults/` were both
+missing from a published ISO before it did.
 
 To check the repository resolves without a root build — every package, every
 dependency, no conflicts — sync a scratch database under fakeroot and ask for
@@ -125,7 +119,7 @@ was replaced. **Do not reintroduce copying the medium** to save install time.
 `install.sh --for-user` in a chroot. It asks nothing: `installer/starch_installer`,
 a Textual app, asks the questions, writes the answers to `/run/starch/answers.sh`
 and drives the back end through a line protocol (`::step`, `::ok`, `::fail`,
-`::done`; anything else is log). `installer/starch-install` launches it.
+`::partial`, `::done`; anything else is log, pacman's own `:: ` lines included). `installer/starch-install` launches it.
 Things that are not visible from the code:
 
 - **Offline, through file:// servers.** `build.sh` resolves every package the
@@ -165,6 +159,19 @@ Things that are not visible from the code:
   non-US layout rewrites `xkb-layout` in `/etc/kmscon/kmscon.conf`, saves the
   answers, exits 12 and restarts kmscon; the session resumes at the disk step.
   Without that, passwords would be typed in US layout and not work after boot.
+  Only console keymaps with an xkb layout are offered, for the same reason:
+  systemd's `kbd-model-map` plus `EXTRA_XKB` in `system.py`.
+- **"Free space only" shares the ESP but not always `/boot`.** With no room on it,
+  or another system's kernels or `loader/`, `/boot` is a separate XBOOTLDR
+  partition: two Arch installs use the same kernel names. systemd-boot reads one
+  XBOOTLDR per disk, so a disk that has one is refused before anything changes.
+  The other system's `loader.conf` is kept.
+- **`bootctl` in a chroot leaves the firmware's boot entries alone**, and
+  `--variables=yes` there writes one with an all-zero partition ID. A disk of
+  our own boots by the fallback path; beside another system `starch-backend`
+  adds the entry with `efibootmgr`.
+- **A failure before the boot loader is in removes the partitions it added**;
+  after it, the event is `::partial` and the machine boots to plain Arch.
 - **Test the front end without a VM:** `STARCH_FAKE=1` gives fake disks and a
   fake back end (`fake-backend.sh`, `FAKE_FAIL=<step>` to fail one), and
   Textual's `App.run_test()` drives it and saves screenshots. **Test the
@@ -180,7 +187,7 @@ moved several of them. Before removing any, read why it is there.
 
 | What | Where | Why |
 |---|---|---|
-| wl driver choice and blacklist | lucent `install.sh` (`detect_broadcom_wifi`, `WL_IDS`) | BCM4360 in the 13" needs `wl`. BCM43602 in the 15" is brcmfmac's; listing it left the 15" with no wireless |
+| wl driver choice and blacklist | lucent `install.sh` (`detect_broadcom_wifi`) and `lib/broadcom-ids.sh`, which `installer/broadcom-live` reads too | BCM4360 in the 13" needs `wl`. BCM43602 in the 15" is brcmfmac's; listing it left the 15" with no wireless |
 | Kernel headers with `broadcom-wl-dkms` | lucent `install.sh` | dkms lists headers as optional; without them no module builds. The clone carried headers and hid it |
 | Bluetooth firmware | `starch-backend` pacstraps `broadcom-bt-firmware` from `starch-local` when DMI says Apple | AUR-only; reached installs only through the clone before |
 | Live wireless | `installer/broadcom-live`, plus `broadcom-wl-dkms dkms linux-headers` in the live package list | the medium has to pick the driver at boot, before NetworkManager |
@@ -224,6 +231,9 @@ about Calamares:
 
 ## Testing
 
+`tests/run` runs the tests, and GitHub runs them and shellcheck on every push.
+They need lucent checked out, and Textual for the installer's.
+
 `tools/README.md` — a keyboard and screendump driver, a real shell in the guest
 over user-mode networking, and a virtual-pointer client for clicking. Between
 them a question about a build costs seconds rather than a boot cycle.
@@ -261,7 +271,12 @@ after. The same applies to anything `build.sh` reads while it runs.
 release (`starch-2026.09-x86_64.iso`) with a `latest` alias made by server-side
 copy. It skips the upload when the local sha256 matches the one published
 beside the last release, and invalidates CloudFront — uploading to S3 is not
-publishing.
+publishing. The page is refused when `web/` is not what is on GitHub, because
+two machines publish.
+
+**Every ISO is uploaded with a signature**, or not at all. `signing-key.asc` is
+the public key and the only setting; README's "Signing" has how to make it and
+how to copy its secret half to the other machine.
 
 **The release is the `RELEASE` file, not the build date.** `build.sh` writes it
 into the ISO's label and `deploy-web.sh` reads it back; the ISO's filename
@@ -282,10 +297,10 @@ branch from it needs the commits that added `RELEASE` cherry-picked first, in
 both repos.
 
 `./tools/deploy-cdn.sh` owns bucket access: certificate, distribution, Origin
-Access Control, the policy naming that one distribution, and the Route 53
-alias. Only it writes the bucket policy; a publish script that also wrote one
-would undo the lockdown every time someone fixed a typo. Both take
-`--dry-run`.
+Access Control, the policy naming that one distribution, the Route 53 alias, and
+the security headers. Only it writes the bucket policy; a publish script that
+also wrote one would undo the lockdown every time someone fixed a typo. Both
+take `--dry-run`.
 
 ## Setting up a fresh machine
 
@@ -296,6 +311,9 @@ at `../starch`. Hooks live in `.git`, so a clone has none until it is installed:
     git clone git@github.com:paulbeavers/lucent.git
     git clone --recurse-submodules git@github.com:paulbeavers/starch.git
     lucent/tools/git-hooks/install
+
+The submodule's address is https, so that anyone can build. To push from inside
+`starch/lucent`, set its push address as README's layout section says.
 
 Elsewhere in this file `~/lucent` means that checkout, `~/gitwork/lucent`.
 `aws login` is needed before publishing. Both repos are public, so private notes
@@ -383,18 +401,26 @@ CLAUDE.md has the workarounds. Still open:
   except x86 and Mac hardware items. The Mac side needs macOS and Xcode, so the
   owner builds and tests it, and distributing it needs an Apple Developer ID.
 
-## Open work as of 2026-11-02
+## Open work as of 2026-12-13
 
-- **Rebuild the ISO.** The last good one, `starch-2026.10.31`, predates the VMware
-  fixes and the pointer speed option. The 2026-11-02 rebuild failed in the offline
-  repository download: `mirrors.kernel.org` stalled and `mirrors.logal.dev` cannot
-  resume. That is the mirrors, not the code. Comment those out in
+`2026.12.1` is live for both architectures and tagged `26.12.1`; `main` is
+2027.01.
+
+- **Install the aarch64 `2026.12.1` ISO in a VM.** Only the x86_64 one has been
+  installed from (2026-12-13, hypridle running).
+- **Make the signing key.** Nothing can be published without it; README's
+  "Signing" has the commands. Then run `./tools/deploy-cdn.sh` once, which turns
+  the website's security headers on.
+- **2027.01 has been installed in a VM only.** Still to see on hardware: the
+  trackpad settings on an Intel MacBook, an NVIDIA card older than Turing, two
+  real monitors, and lock, suspend and wake. The aarch64 ISO has not been built
+  since `build.sh` was reorganised.
+- **Make the offline repository download survive a stall.** Offered, not done.
+  `build.sh` deletes the repository before downloading, so a retry restarts the
+  whole 2 GiB. It could retry and keep what it has, clearing partial files
+  between tries. It failed a build on 2026-11-02: `mirrors.kernel.org` stalled
+  and `mirrors.logal.dev` cannot resume. Until then, comment such mirrors out in
   `/etc/pacman.d/mirrorlist` and build again.
-- **Make that download survive a stall.** Offered, not done. `build.sh` deletes the
-  repository before downloading, so a retry restarts the whole 2 GiB. It could
-  retry and keep what it has, clearing partial files between tries.
-- **Publish the website** after the rebuild: `./tools/deploy-web.sh --dry-run`,
-  then for real. `web/` is already updated.
 
 ## Do not run sudo from a tool call
 

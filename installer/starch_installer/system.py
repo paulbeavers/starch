@@ -7,11 +7,14 @@ a fake back end — which is how it is tested without a VM.
 
 from __future__ import annotations
 
+import grp
 import json
 import os
+import pwd
 import shlex
 import subprocess
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from zoneinfo import available_timezones
 
@@ -100,8 +103,12 @@ def _medium_disk() -> str:
     src = run("findmnt", "-nvo", "SOURCE", "/run/archiso/bootmnt").strip()
     if not src:
         return ""
-    parent = run("lsblk", "-npo", "PKNAME", src).strip().splitlines()
-    return parent[0] if parent and parent[0] else src
+    # Every ancestor, not just the parent: Ventoy boots through a dm device.
+    for line in run("lsblk", "-nslpo", "NAME,TYPE", src).splitlines():
+        name, _, kind = line.partition(" ")
+        if kind.strip() == "disk":
+            return name
+    return src
 
 
 def _largest_free(path: str) -> int:
@@ -149,11 +156,8 @@ def disks() -> list[Disk]:
 
 
 # ── keyboard ─────────────────────────────────────────────────────────────────
-# The common layouts by name. localectl lists every console keymap kbd ships,
-# some 250 names with no description, which is the list behind "Other". An
-# Intel MacBook with a US keyboard wants plain "us": the mac-* keymaps are for
-# old Apple keyboards and get keys wrong on these. Every name here is in
-# systemd's kbd-model-map, which is how the back end finds the desktop layout.
+# The common layouts by name; "Other" lists the rest. An Intel MacBook with a US
+# keyboard wants plain "us": the mac-* keymaps are for old Apple keyboards.
 COMMON_KEYMAPS = [
     ("English (US)", "us"),
     ("English (UK)", "uk"),
@@ -179,34 +183,69 @@ COMMON_KEYMAPS = [
 ]
 
 
-def all_keymaps() -> list[str]:
-    if FAKE:
-        return sorted({k for _, k in COMMON_KEYMAPS} | {"dvorak", "colemak", "mac-us", "trq"})
-    return [k for k in run("localectl", "list-keymaps").split() if k]
+
+@dataclass(frozen=True)
+class Xkb:
+    """What the desktop, and kmscon, call a layout."""
+    layout: str = "us"
+    model: str = ""
+    variant: str = ""
+    options: str = ""
 
 
-def xkb_for(keymap: str) -> tuple[str, str, str]:
-    """(layout, variant, options) for a console keymap, from systemd's table."""
+# Layouts systemd's table leaves out and people use.
+EXTRA_XKB = {
+    "colemak": Xkb("us", variant="colemak"),
+    "dvorak-l": Xkb("us", variant="dvorak-l"),
+    "dvorak-programmer": Xkb("us", variant="dvp"),
+    "dvorak-r": Xkb("us", variant="dvorak-r"),
+    "fr-bepo": Xkb("fr", variant="bepo"),
+    "neo": Xkb("de", variant="neo"),
+}
+
+
+@cache
+def xkb_map() -> dict[str, Xkb]:
+    """Console keymap to xkb, from the table localectl converts with."""
+    found = dict(EXTRA_XKB)
     if KBD_MODEL_MAP.exists():
+        listed = {}
         for line in KBD_MODEL_MAP.read_text().splitlines():
-            f = line.split()
-            if len(f) >= 5 and f[0] == keymap:
-                dash = lambda s: "" if s == "-" else s  # noqa: E731
-                opts = ",".join(o for o in dash(f[4]).split(",") if o and not o.startswith("terminate:"))
-                return f[1], dash(f[3]), opts
-    return "us", "", ""
+            fields = line.split()
+            if len(fields) < 5 or fields[0].startswith("#"):
+                continue
+            name, *xkb = ("" if f == "-" else f for f in fields[:5])
+            listed.setdefault(name, Xkb(*xkb))
+        found |= listed
+    return found
+
+
+def all_keymaps() -> list[str]:
+    """The console keymaps that have an xkb layout.
+
+    Any other would be typed as US here and as itself at the disk passphrase
+    prompt, so the password would not match.
+    """
+    known = xkb_map()
+    if FAKE:
+        return sorted({k for _, k in COMMON_KEYMAPS} | known.keys())
+    return [k for k in run("localectl", "list-keymaps").split() if k in known]
+
+
+def xkb_for(keymap: str) -> Xkb:
+    return xkb_map().get(keymap, Xkb())
 
 
 def on_kmscon() -> bool:
     return os.environ.get("STARCH_KMSCON") == "1"
 
 
-def current_kmscon_layout() -> str:
-    if KMSCON_CONF.exists():
-        for line in KMSCON_CONF.read_text().splitlines():
-            if line.startswith("xkb-layout="):
-                return line.split("=", 1)[1].strip()
-    return "us"
+def kmscon_xkb_lines(keymap: str) -> list[str]:
+    xkb = xkb_for(keymap)
+    # terminate: is a key for ending an X server, which kmscon has none of.
+    options = ",".join(o for o in xkb.options.split(",") if o and not o.startswith("terminate:"))
+    settings = {"layout": xkb.layout, "variant": xkb.variant, "options": options}
+    return [f"xkb-{k}={v}" for k, v in settings.items() if v]
 
 
 def apply_keymap(keymap: str) -> bool:
@@ -222,16 +261,15 @@ def apply_keymap(keymap: str) -> bool:
     if not on_kmscon():
         run("loadkeys", keymap)
         return False
-    layout, variant, options = xkb_for(keymap)
-    if layout == current_kmscon_layout():
+    lines = KMSCON_CONF.read_text().splitlines()
+    current = [l for l in lines if l.startswith(("xkb-layout=", "xkb-variant=", "xkb-options="))]
+    wanted = kmscon_xkb_lines(keymap)
+    if sorted(current) == sorted(wanted):
         return False
-    lines = [l for l in KMSCON_CONF.read_text().splitlines()
-             if not l.startswith(("xkb-layout=", "xkb-variant=", "xkb-options="))]
-    lines += [f"xkb-layout={layout}", f"xkb-variant={variant}", f"xkb-options={options}"]
+    lines = [l for l in lines if l not in current] + wanted
     KMSCON_CONF.write_text("\n".join(lines) + "\n")
-    # Detached, so the restart outlives the session it is about to end. A
-    # transient timer is accurate to a minute unless told otherwise, which
-    # left ten seconds of a blank console.
+    # Detached, so the restart outlives the session it is about to end. Timers
+    # are accurate to a minute unless told otherwise.
     run("systemd-run", "--no-block", "--on-active=1", "--timer-property=AccuracySec=100ms",
         "--unit=starch-kmscon-restart", "systemctl", "restart", "kmsconvt@tty1.service")
     return True
@@ -246,20 +284,14 @@ def timezones() -> list[str]:
 
 
 # ── accounts ─────────────────────────────────────────────────────────────────
-# The installed system gets the same system accounts the medium has — both come
-# from the filesystem and systemd packages — so the medium's passwd is a fair
-# list of names a new user cannot take. The login manager's account is the
-# exception: sddm is installed later, by install.sh, so the medium has none.
+# The medium's accounts and groups come from the same packages as the installed
+# system's, so they are the names a new user cannot take. Groups count because
+# useradd makes one with the user's name. sddm is only on the installed system.
 
 def reserved_user(name: str) -> bool:
-    if FAKE:
-        return name in ("root", "bin", "daemon", "nobody", "sddm")
-    try:
-        import pwd
-        pwd.getpwnam(name)
-        return True
-    except KeyError:
-        return name == "sddm"
+    return (name == "sddm"
+            or any(u.pw_name == name for u in pwd.getpwall())
+            or any(g.gr_name == name for g in grp.getgrall()))
 
 
 # ── handing over ─────────────────────────────────────────────────────────────

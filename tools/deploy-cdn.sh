@@ -23,6 +23,10 @@
 # simply invisible to it, with no error that says so.
 set -euo pipefail
 
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tools/lib.sh
+source "$HERE/tools/lib.sh"
+
 HOST="${STARCH_HOST:-starch.pbcs.io}"
 ZONE_NAME="${STARCH_ZONE:-pbcs.io.}"
 BUCKET="${STARCH_BUCKET:-starch-downloads-133313813536}"
@@ -32,22 +36,17 @@ BUCKET_REGION="${STARCH_REGION:-us-east-1}"
 # alias record has to name it rather than the distribution's own zone.
 CF_ZONE_ID="Z2FDTNDATAQYW2"
 ACM_REGION="us-east-1"
+# AWS's own SecurityHeadersPolicy: HSTS, nosniff, frame and referrer options.
+HEADERS_POLICY_ID="67f7725c-6f97-4210-82d7-5512b31e9d03"
 
 DRY=0
 for arg in "$@"; do
     case "$arg" in
         --dry-run) DRY=1 ;;
-        -h|--help) sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) usage "${BASH_SOURCE[0]}"; exit 0 ;;
         *) echo "unknown option: $arg" >&2; exit 2 ;;
     esac
 done
-
-C_B=$'\e[1;34m'; C_G=$'\e[1;32m'; C_Y=$'\e[1;33m'; C_R=$'\e[1;31m'; C_0=$'\e[0m'
-step() { printf '\n%s==>%s %s\n' "$C_B" "$C_0" "$*"; }
-ok()   { printf '    %s✓%s %s\n' "$C_G" "$C_0" "$*"; }
-warn() { printf '    %s!%s %s\n' "$C_Y" "$C_0" "$*"; }
-die()  { printf '\n%sERROR:%s %s\n' "$C_R" "$C_0" "$*" >&2; exit 1; }
-run()  { if [[ $DRY -eq 1 ]]; then printf '    %s[dry-run]%s %s\n' "$C_Y" "$C_0" "$*"; else "$@"; fi; }
 
 step "Checking prerequisites"
 command -v aws >/dev/null || die "the aws CLI is not installed"
@@ -154,6 +153,18 @@ if [[ -n $DIST_ID && $DIST_ID != None ]]; then
     ok "reusing $DIST_ID"
     DIST_DOMAIN="$(aws cloudfront get-distribution --id "$DIST_ID" \
         --query Distribution.DomainName --output text)"
+    current="$(aws cloudfront get-distribution-config --id "$DIST_ID" --output json)"
+    if [[ $(jq -r '.DistributionConfig.DefaultCacheBehavior.ResponseHeadersPolicyId // ""' <<<"$current") \
+          == "$HEADERS_POLICY_ID" ]]; then
+        ok "security headers are on"
+    else
+        run aws cloudfront update-distribution --id "$DIST_ID" \
+            --if-match "$(jq -r .ETag <<<"$current")" \
+            --distribution-config "$(jq --arg id "$HEADERS_POLICY_ID" '.DistributionConfig
+                | .DefaultCacheBehavior.ResponseHeadersPolicyId = $id' <<<"$current")" \
+            --query Distribution.Status --output text
+        ok "security headers turned on"
+    fi
 elif [[ $DRY -eq 1 ]]; then
     printf '    %s[dry-run]%s aws cloudfront create-distribution (alias %s, origin %s)\n' \
         "$C_Y" "$C_0" "$HOST" "$ORIGIN_DOMAIN"
@@ -161,7 +172,8 @@ elif [[ $DRY -eq 1 ]]; then
 else
     cfg="$(jq -n \
         --arg host "$HOST" --arg origin "$ORIGIN_DOMAIN" \
-        --arg oac "$OAC_ID" --arg cert "$CERT_ARN" --arg ref "starch-$(date +%s)" '
+        --arg oac "$OAC_ID" --arg cert "$CERT_ARN" --arg headers "$HEADERS_POLICY_ID" \
+        --arg ref "starch-$(date +%s)" '
     {
       CallerReference: $ref,
       Comment: "starch — site and ISO",
@@ -180,9 +192,9 @@ else
         AllowedMethods: { Quantity: 2, Items: ["GET","HEAD"],
           CachedMethods: { Quantity: 2, Items: ["GET","HEAD"] } },
         Compress: true,
-        # CachingOptimized. A managed policy, so the cache behaviour is not a
-        # pile of legacy ForwardedValues to maintain here.
-        CachePolicyId: "658327ea-f89d-4fab-a63d-7e88639e58f6"
+        # The managed CachingOptimized policy.
+        CachePolicyId: "658327ea-f89d-4fab-a63d-7e88639e58f6",
+        ResponseHeadersPolicyId: $headers
       },
       ViewerCertificate: {
         ACMCertificateArn: $cert,
@@ -250,8 +262,9 @@ step "Done"
 cat <<EOF
 
   Site      https://${HOST}
-  ISO       https://${HOST}/starch-x86_64.iso
-  Checksum  https://${HOST}/starch-x86_64.iso.sha256
+  ISO       https://${HOST}/starch-latest-x86_64.iso
+            https://${HOST}/starch-latest-aarch64.iso
+            (each with .sha256 and .sig beside it)
 
   CloudFront  ${DIST_ID}  (${DIST_DOMAIN})
   Certificate ${CERT_ARN}

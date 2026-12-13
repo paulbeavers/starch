@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# A bucket that is the directory $STUB_BUCKET, for test-deploy-web.
+#   STUB_HEAD=<text>   head-bucket fails with that
+#   STUB_FAIL=<key>    writing that key fails
+set -euo pipefail
+
+local_path() { printf '%s/%s' "$STUB_BUCKET" "$(cut -d/ -f4- <<<"$1")"; }
+
+case "$1 ${2-}" in
+    "configure get") echo us-east-1 ;;
+    "sts get-caller-identity") echo 000000000000 ;;
+    "s3api head-bucket")
+        [[ -z ${STUB_HEAD:-} ]] || { echo "$STUB_HEAD" >&2; exit 254; } ;;
+    "s3 ls") find "$STUB_BUCKET" -maxdepth 1 -type f -printf '2027-01-01 00:00:00 %s %f\n' ;;
+    "s3 sync") ;;
+    "s3 cp")
+        src="$3" dst="$4"
+        [[ $src != s3://* ]] || src="$(local_path "$src")"
+        [[ $dst != - ]] || { cat "$src"; exit; }
+        [[ ${dst##*/} != "${STUB_FAIL:-}" ]] || { echo "stub: refused" >&2; exit 1; }
+        [[ $src != - ]] || src=/dev/stdin
+        cat "$src" > "$(local_path "$dst")" ;;
+    "cloudfront list-distributions") echo None ;;
+    *) echo "stub aws: not expected: $*" >&2; exit 99 ;;
+esac

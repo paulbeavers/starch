@@ -3,16 +3,17 @@
 # filesystem and builds this on top. See that script.
 FROM starch-alarm-base
 
-# ALARM's root filesystem ships with an empty keyring, as its install guide
-# says: initialise it and trust the ALARM keys before pacman can verify
-# anything. Then what build.sh needs, and everything archiso depends on, so
-# makepkg below needs no root.
+# Set by the script to the current month, to have the packages below fetched
+# again when it changes.
+ARG MONTH
+
+# ALARM's root filesystem ships with an empty keyring. Everything archiso
+# depends on is installed here, so that makepkg below needs no root.
 #
-# --disable-sandbox: pacman 7 downloads as the alpm user inside a Landlock
-# sandbox, and Docker's default seccomp profile does not allow setting one
-# up, so every download fails with "switching to sandbox user 'alpm' failed".
-# Only for building this image; the build itself runs privileged.
-RUN pacman-key --init \
+# --disable-sandbox: Docker's default seccomp profile does not allow pacman's
+# download sandbox. Only for this image; the ISO build runs privileged.
+RUN echo "packages as of $MONTH" \
+ && pacman-key --init \
  && pacman-key --populate archlinuxarm \
  && pacman -Syu --disable-sandbox --noconfirm --needed \
         base-devel git python python-docutils sudo \
@@ -21,8 +22,8 @@ RUN pacman-key --init \
  && pacman -Scc --noconfirm
 
 # Arch Linux ARM does not package archiso. It is arch=any, so Arch's own
-# PKGBUILD builds here unchanged, from the signed tag its maintainers push.
-# makepkg will not run as root, hence the user.
+# PKGBUILD builds here, from its maintainers' signed tag. makepkg will not run
+# as root, hence the user.
 ARG ARCHISO_KEYS="991F6E3F0765CF6295888586139B09DA5BF0D338 BB8E6F1B81CF0BB301D74D1CBF425A01E68B38EF"
 RUN useradd -m builder \
  && su builder -c "cd ~ \

@@ -11,23 +11,10 @@
 <meta property="og:title" content="starch — Start Arch">
 <meta property="og:description" content="A configured Arch + Hyprland desktop, installed from one image — without replacing how Arch manages packages or how Hyprland is configured.">
 <meta property="og:type" content="website">
-<meta property="og:image" content="assets/starch-logo.png">
+<meta property="og:image" content="https://starch.pbcs.io/assets/starch-logo.png">
 </head>
 
 <body>
-
-<!--
-  ─────────────────────────────────────────────────────────────────────────────
-  THE DOWNLOAD LINK LIVES IN EXACTLY TWO PLACES, BOTH MARKED "EDIT ME".
-  Point them at the S3 object for the current ISO and update the size/date
-  next to the button. Nothing else needs touching to publish a new build.
-
-  tools/deploy-web.sh fills in the REPLACE-ME links and the release versions
-  for each architecture. Everything between the "ARCH aarch64" and
-  "/ARCH aarch64" comment lines is about the Apple silicon ISO, and is taken
-  out of the published page while there is no such ISO to link to.
-  ─────────────────────────────────────────────────────────────────────────────
--->
 
 <header>
   <div class="wrap">
@@ -41,12 +28,11 @@
     </p>
 
     <div class="get">
-      <!-- EDIT ME: the S3 object URL for the current ISO -->
-      <a class="btn" href="https://REPLACE-ME.s3.amazonaws.com/starch-x86_64.iso">
+      <a class="btn" href="@URL_x86_64@">
         Download the ISO
       </a>
       <p class="meta">
-        <span>RELEASE-VERSION</span><span>x86_64</span><span>UEFI</span><span>~4&nbsp;GB</span>
+        <span>@VERSION_x86_64@</span><span>x86_64</span><span>UEFI</span><span>~4&nbsp;GB</span>
       </p>
       <!-- ARCH aarch64 -->
       <p class="meta">
@@ -159,8 +145,8 @@
   <div class="wrap">
     <h2>What you get</h2>
     <p>
-      A Wayland desktop that is configured rather than assembled — 138 packages
-      from the official repositories, wired together and commented.
+      A Wayland desktop that is configured rather than assembled: packages from
+      the official repositories, wired together and commented.
     </p>
 
     <table class="kit">
@@ -181,7 +167,7 @@
         <tr><th>Clipboard</th><td>wl-clipboard + cliphist</td></tr>
         <tr><th>On-screen display</th><td>swayosd, for volume and brightness</td></tr>
         <tr><th>Settings</th><td>lucent-config — scale, idle, input, theme</td></tr>
-        <tr><th>Themes</th><td>16, switched live with <code>SUPER+SHIFT+T</code>; GTK apps and Firefox follow them too</td></tr>
+        <tr><th>Themes</th><td>18, switched live with <code>SUPER+SHIFT+T</code>; GTK apps and Firefox follow them too</td></tr>
       </tbody>
     </table>
   </div>
@@ -192,9 +178,9 @@
     <h2>Old hardware, and new</h2>
     <p>
       The image carries every graphics vendor's driver and the Broadcom
-      wireless one, because it cannot know what it will be installed onto.
-      Once the hardware is known, what it rules out is removed — an AMD laptop
-      does not keep 900&nbsp;MB of NVIDIA userspace.
+      wireless one, because it cannot know what it will be installed onto. The
+      install then adds only what the machine in front of it needs: an AMD
+      laptop gets none of NVIDIA's 900&nbsp;MB.
     </p>
 
     <div class="cards">
@@ -210,17 +196,19 @@
       <div class="card">
         <h3>NVIDIA</h3>
         <p>
-          <code>nvidia-open-dkms</code> with the pieces Wayland needs —
-          <code>egl-wayland</code> and <code>libva-nvidia-driver</code> — not
-          just the kernel module.
+          From Turing (2018) on, <code>nvidia-open-dkms</code> with the pieces
+          Wayland needs, <code>egl-wayland</code> and
+          <code>libva-nvidia-driver</code>. Older cards stay on the kernel's
+          own nouveau.
         </p>
       </div>
       <div class="card">
         <h3>AMD and Intel</h3>
         <p>
           Mesa with <code>vulkan-radeon</code> or <code>vulkan-intel</code>,
-          and <code>intel-media-driver</code> for hardware video decode on
-          Broadwell and later.
+          and for Intel's hardware video decode
+          <code>intel-media-driver</code>, or <code>libva-intel-driver</code>
+          before Broadwell.
         </p>
       </div>
     </div>
@@ -259,11 +247,12 @@
 
     <div class="cards">
       <div class="card">
-        <h3>It owns three files</h3>
+        <h3>It owns five files</h3>
         <p>
-          <code>monitors.lua</code>, <code>hypridle.conf</code> and
-          <code>settings.lua</code> — generated, rewritten whole, previous
-          version kept as <code>.bak</code>.
+          <code>monitors.lua</code>, <code>hypridle.conf</code>,
+          <code>settings.lua</code>, <code>keys.lua</code> and
+          <code>opacity.lua</code> — generated and rewritten whole, with a
+          backup kept.
         </p>
       </div>
       <div class="card">
@@ -308,7 +297,7 @@ DEV=/dev/sdX
 <span class="c"># refuse to continue unless that really is a block device</span>
 [ -b "$DEV" ] || { echo "REFUSING: $DEV is not a block device"; exit 1; }
 
-sudo dd if=starch-RELEASE-VERSION-x86_64.iso of="$DEV" bs=4M status=progress oflag=direct conv=fsync
+sudo dd if=@FILE_x86_64@ of="$DEV" bs=4M status=progress oflag=direct conv=fsync
 sync</pre>
     <p style="margin-top:22px">
       Boot it and the installer starts. It asks four things — keyboard, disk,
@@ -318,6 +307,28 @@ sync</pre>
     </p>
   </div>
 </section>
+
+<!-- SIG any -->
+<section id="check">
+  <div class="wrap">
+    <h2>Check the download</h2>
+    <p>
+      Every ISO is signed: save the signature linked beside it in the same
+      folder. The key is
+      <a href="https://github.com/paulbeavers/starch/blob/main/signing-key.asc">in
+      the repository on GitHub</a> rather than here, so that whoever could change
+      this site could not change both. <code>gpg</code> should answer
+      <strong>Good signature</strong>; it also warns that it does not know the
+      key's owner, which is expected.
+    </p>
+<pre>curl -O https://raw.githubusercontent.com/paulbeavers/starch/main/signing-key.asc
+gpg --import signing-key.asc
+
+<span class="c"># with the name of the ISO you downloaded</span>
+gpg --verify starch-&hellip;.iso.sig starch-&hellip;.iso</pre>
+  </div>
+</section>
+<!-- /SIG any -->
 
 <!-- ARCH aarch64 -->
 <section id="apple-silicon">
@@ -336,15 +347,20 @@ sync</pre>
       comfortable start. In UTM, choose Virtualize rather than Emulate.
     </p>
     <div class="get" style="align-items:flex-start;margin-top:22px">
-      <a class="btn" href="https://REPLACE-ME.s3.amazonaws.com/starch-aarch64.iso">
+      <a class="btn" href="@URL_aarch64@">
         Download for Apple silicon
       </a>
       <p class="meta">
-        <span>ARM-RELEASE</span><span>aarch64</span><span>UEFI</span><span>UTM&nbsp;·&nbsp;VMware&nbsp;Fusion</span>
+        <span>@VERSION_aarch64@</span><span>aarch64</span><span>UEFI</span><span>UTM&nbsp;·&nbsp;VMware&nbsp;Fusion</span>
       </p>
       <p class="meta" style="margin-top:2px">
-        <a href="https://REPLACE-ME.s3.amazonaws.com/starch-aarch64.iso.sha256">sha256 checksum</a>
+        <a href="@URL_aarch64@.sha256">sha256 checksum</a>
       </p>
+      <!-- SIG aarch64 -->
+      <p class="meta" style="margin-top:2px">
+        <a href="@URL_aarch64@.sig">signature</a>, and <a href="#check">how to check it</a>
+      </p>
+      <!-- /SIG aarch64 -->
     </div>
   </div>
 </section>
@@ -358,16 +374,20 @@ sync</pre>
       a restart the machine is running Arch, with the desktop configured.
     </p>
     <div class="get" style="align-items:flex-start;margin-top:22px">
-      <!-- EDIT ME: the same S3 object URL as the button at the top -->
-      <a class="btn" href="https://REPLACE-ME.s3.amazonaws.com/starch-x86_64.iso">
+      <a class="btn" href="@URL_x86_64@">
         Download the ISO
       </a>
       <p class="meta">
-        <span>RELEASE-VERSION</span><span>x86_64</span><span>UEFI</span><span>~4&nbsp;GB</span>
+        <span>@VERSION_x86_64@</span><span>x86_64</span><span>UEFI</span><span>~4&nbsp;GB</span>
       </p>
       <p class="meta" style="margin-top:2px">
-        <a href="https://REPLACE-ME.s3.amazonaws.com/starch-x86_64.iso.sha256">sha256 checksum</a>
+        <a href="@URL_x86_64@.sha256">sha256 checksum</a>
       </p>
+      <!-- SIG x86_64 -->
+      <p class="meta" style="margin-top:2px">
+        <a href="@URL_x86_64@.sig">signature</a>, and <a href="#check">how to check it</a>
+      </p>
+      <!-- /SIG x86_64 -->
     </div>
   </div>
 </section>

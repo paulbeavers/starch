@@ -36,7 +36,7 @@ host at 10.0.2.2, so the guest can reach a server here with no port forwarding.
 ./tools/vm-shell run 'hyprctl monitors -j | jq .[0].scale'
 ```
 
-Unauthenticated, and meant for a VM you booted yourself.
+Unauthenticated, so it listens on loopback only.
 
 ## `vm-click` — click things
 

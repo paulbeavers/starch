@@ -14,26 +14,16 @@
 # Runs once at boot, before the network daemons start.
 set -uo pipefail
 
-# The same list install.sh uses. Cards the in-kernel drivers cannot drive, or
-# drive worse than the proprietary wl module.
-#   43a0 BCM4360 (2013 retina MacBook Pro)   4331 BCM4331 (older MacBook Pro)
-#   43b1 BCM4352   432b BCM4322   4353 BCM43224   4315 BCM4312
-#
-# Check any addition against brcmfmac's own alias table first:
-#
-#     modinfo brcmfmac | grep -oiE 'd0000[0-9A-F]{4}'
-#
-# 43ba (BCM43602) and 43a3 (BCM4350) used to be here and are claimed by
-# brcmfmac, which ships their firmware too. Listing them blacklisted the
-# driver that works and loaded wl, which cannot bind them. A 2013 15" MacBook
-# Pro is a BCM43602 and had no wireless at all as a result.
-WL_IDS=(0x43a0 0x4331 0x43b1 0x432b 0x4353 0x4315)
+# WL_IDS, the cards that need wl, from the desktop setup's own list.
+# shellcheck disable=SC1091
+source /usr/local/share/lucent/lib/broadcom-ids.sh || exit 1
 
 found=""
 seen=()
 for dev in /sys/bus/pci/devices/*; do
     [[ -r $dev/vendor && -r $dev/device ]] || continue
     [[ "$(cat "$dev/vendor")" == 0x14e4 ]] || continue
+    [[ "$(cat "$dev/class")" == 0x0280* ]] || continue      # wireless, not ethernet
     id="$(cat "$dev/device")"
     seen+=("${id#0x}")
     for want in "${WL_IDS[@]}"; do
@@ -41,24 +31,13 @@ for dev in /sys/bus/pci/devices/*; do
     done
 done
 
-# Leaving an unlisted card to the in-kernel drivers is deliberate, but it used
-# to be indistinguishable from having no Broadcom card at all: both exited 0
-# with nothing logged. When wireless then does not work, this is the one line
-# that says which of the two happened, and names the id to add to WL_IDS.
+# Logged either way, so a machine with no wireless says which case it hit.
 if [[ -z $found ]]; then
     if (( ${#seen[@]} )); then
         logger -t starch-broadcom \
             "Broadcom ${seen[*]} present, none on the wl list; keeping wl away from it"
-        # Not merely "do nothing". wl matches on PCI *class* —
-        #
-        #     alias: pci:v*d*sv*sd*bc02sc80i*
-        #
-        # "any other network controller" — so udev autoloads it for a card it
-        # has no business driving, alongside the in-kernel driver that does,
-        # and whichever binds first wins. On a BCM43602 a win for wl means a
-        # card with a driver that cannot carry traffic. Taking the card off
-        # the wl list was only half the fix; this is the half that makes the
-        # in-kernel driver win every time instead of most of the time.
+        # wl claims every "other network controller" by PCI class, so udev would
+        # load it for this card beside the in-kernel driver that works.
         cat > /etc/modprobe.d/starch-broadcom.conf <<'CONF'
 # Written at boot by starch: this machine's Broadcom card is handled by the
 # in-kernel driver. wl claims cards by PCI class rather than by device id, so

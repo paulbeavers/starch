@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# tools/deploy-web.sh against a directory standing in for the bucket, a
+# throwaway signing key and ISOs that are a label and nothing else.
+set -euo pipefail
+
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+T="$(mktemp -d)"
+export GNUPGHOME="$T/gnupg" STUB_BUCKET="$T/bucket" PATH="$HERE/tests/stub:$PATH"
+trap 'gpgconf --kill all; rm -rf "$T"' EXIT
+mkdir -m 700 "$GNUPGHOME"; mkdir "$STUB_BUCKET"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.org GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.org
+fails=0
+
+# A checkout with an upstream, holding what the script reads.
+git init -q --bare "$T/origin"
+git init -q -b main "$T/co"
+cd "$T/co"
+cp -R "$HERE/tools" "$HERE/web" .
+echo 2027.01 > RELEASE
+echo 1 > build.sh
+printf '/out/\n' > .gitignore
+git add -A; git commit -qm one
+git remote add origin "$T/origin"; git push -qu origin main
+mkdir out
+
+make_iso() {    # make_iso <arch> <release> [blocks the volume claims]
+    local f="out/starch-2027.01.02-$1.iso" label
+    label="STARCH _ MEDIUM STARCH $(git rev-parse --short=12 HEAD | tr a-f A-F) LUCENT 0123456789AB RELEASE $2"
+    head -c 65536 /dev/urandom > "$f"
+    printf '%-128s' "$label" | dd of="$f" bs=1 seek=$((32768 + 574)) conv=notrunc status=none
+    # shellcheck disable=SC2059
+    printf "\\x$(printf %02x "${3:-32}")\\0\\0\\0" | dd of="$f" bs=1 seek=32848 conv=notrunc status=none
+}
+deploy() { tools/deploy-web.sh "$@" > "$T/log" 2>&1; }
+check() {       # check <what> <command>...
+    local what="$1"; shift
+    if "$@"; then echo "ok    $what"; else echo "FAIL  $what"; sed 's/^/      /' "$T/log"; fails=$((fails + 1)); fi
+}
+refused() { ! deploy "${@:2}" && grep -q -- "$1" "$T/log"; }       # refused <why> [option]...
+holds() { [[ "$(find "$STUB_BUCKET" -type f | wc -l)" -eq "$1" ]]; }
+latest_is() { cmp -s "$STUB_BUCKET/starch-latest-x86_64.iso" "$1" \
+    && (cd "$STUB_BUCKET" && sha256sum -c --quiet starch-latest-x86_64.iso.sha256 && gpg -q --verify starch-latest-x86_64.iso.sig starch-latest-x86_64.iso 2>/dev/null); }
+page() { grep -q -- "$1" "$STUB_BUCKET/index.html"; }
+
+make_iso x86_64 2027.01
+check "refuses to publish unsigned" refused "no signing key"
+check "and uploads nothing" holds 0
+check "the page alone needs no key" deploy --no-iso
+rm "${STUB_BUCKET:?}"/*
+
+gpg -q --batch --passphrase '' --quick-gen-key 'starch test' ed25519 sign never 2>/dev/null
+gpg --armor --export > signing-key.asc
+git add -A; git commit -qm key; git push -q
+check "refuses a short ISO" eval 'make_iso x86_64 2027.01 33; refused "cut short"'
+make_iso x86_64 2027.01
+check "refuses when the bucket cannot be read" eval 'STUB_HEAD="An error occurred (503)" refused "could not look at"'
+check "a dry run" deploy --dry-run
+check "uploads nothing" holds 0
+
+check "stops when latest cannot be written" eval '! STUB_FAIL=starch-latest-x86_64.iso deploy'
+check "and makes it on the next run" eval 'deploy && latest_is out/*-x86_64.iso'
+check "the signature is good" eval 'gpg --verify "$STUB_BUCKET"/starch-2027.01-x86_64.iso.sig out/*-x86_64.iso 2>/dev/null'
+check "the page links the ISO" page 'https://starch.pbcs.io/starch-2027.01-x86_64.iso"'
+check "and its signature" page 'starch-2027.01-x86_64.iso.sig"'
+check "with no aarch64 section" eval '! page apple-silicon'
+check "and no markers" eval '! page "<!--"'
+
+rm "$STUB_BUCKET"/*.sig
+check "signs what was published unsigned" eval 'deploy && latest_is out/*-x86_64.iso'
+
+echo "<!-- -->" >> web/index.html
+check "refuses an uncommitted page" refused "web/ has changes" --no-iso
+git commit -qam page
+check "refuses an unpushed page" refused "not what is on" --no-iso
+git push -q
+
+echo 2 > build.sh; git commit -qam build; git push -q
+make_iso x86_64 2027.01
+echo 3 > build.sh; git commit -qam build; git push -q
+check "refuses an ISO that is behind" refused "1 change(s) behind"
+check "unless told to" deploy --allow-stale
+
+cp out/*-x86_64.iso "$T/newest.iso"
+echo 2026.12.2 > RELEASE; git commit -qam old; git push -q
+make_iso x86_64 2026.12.2
+cp "$STUB_BUCKET/index.html" "$T/index.html"
+check "a patch to an older release" deploy
+check "is published" test -f "$STUB_BUCKET/starch-2026.12.2-x86_64.iso.sig"
+check "and moves neither latest" latest_is "$T/newest.iso"
+check "nor the page" cmp -s "$STUB_BUCKET/index.html" "$T/index.html"
+
+exit $((fails > 0))

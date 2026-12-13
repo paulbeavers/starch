@@ -1,0 +1,14 @@
+[Unit]
+Description=Select the Broadcom wireless driver for this machine
+DefaultDependencies=no
+After=systemd-udevd.service
+Before=iwd.service systemd-networkd.service NetworkManager.service network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/starch/broadcom-live
+
+[Install]
+WantedBy=multi-user.target

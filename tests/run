@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Run every tests/test-*. Each skips itself, and says so, without what it needs.
+set -uo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." || exit 1
+
+failed=()
+for t in tests/test-*; do
+    printf '\n== %s\n' "${t##*/}"
+    "$t" || failed+=("${t##*/}")
+done
+echo
+[[ ${#failed[@]} -eq 0 ]] || { echo "FAILED: ${failed[*]}"; exit 1; }
+echo "all passed"

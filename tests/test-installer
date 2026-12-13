@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""The installer's front end, headless, with fake disks and a fake back end.
+
+Needs Textual: the system's, or the copy a build left in work/.
+"""
+
+import asyncio
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+os.environ["STARCH_FAKE"] = "1"
+os.environ["STARCH_WORK"] = tempfile.mkdtemp(prefix="starch-test-")
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "installer"))
+sys.path += map(str, ROOT.glob("work/*/airootfs/usr/lib/python3*/site-packages"))
+try:
+    import textual  # noqa: F401
+except ImportError:
+    print("SKIP test-installer: Textual is not installed")
+    sys.exit(0)
+
+from starch_installer import app, system  # noqa: E402
+from textual.widgets import Button, Input, Label, OptionList  # noqa: E402
+
+ANSWERS = {"disk": "/dev/null", "username": "alex"}
+
+
+async def install(pilot, **env):
+    os.environ.update({"FAKE_FAIL": "0", "FAKE_PARTIAL": "0", "FAKE_DELAY": "0.05", **env})
+    pilot.app.switch_screen(app.Installing(ANSWERS))
+    await pilot.pause()
+    return pilot.app.screen
+
+
+async def finish(pilot, screen):
+    for _ in range(200):
+        if screen.finished:
+            return await pilot.pause()
+        await pilot.pause(0.05)
+    raise AssertionError("the fake install never ended")
+
+
+async def test_ctrl_q_asks_in_the_wizard(pilot):
+    pilot.app.switch_screen(app.Wizard())
+    await pilot.pause()
+    await pilot.press("ctrl+q")
+    await pilot.pause()
+    assert isinstance(pilot.app.screen, app.Confirm)
+    assert pilot.app.is_running
+
+
+async def test_ctrl_q_is_ignored_while_installing(pilot):
+    screen = await install(pilot)
+    await pilot.press("ctrl+q")
+    await finish(pilot, screen)
+    assert screen.query_one("#reboot", Button).display
+
+
+async def test_a_failure_offers_only_the_shell(pilot):
+    screen = await install(pilot, FAKE_FAIL="2")
+    await finish(pilot, screen)
+    assert not screen.query_one("#reboot", Button).display
+
+
+async def test_a_desktop_failure_offers_a_reboot_and_the_next_step(pilot):
+    screen = await install(pilot, FAKE_FAIL="7", FAKE_PARTIAL="1")
+    await finish(pilot, screen)
+    assert screen.query_one("#reboot", Button).display
+    assert "~/lucent/install.sh" in str(screen.query_one("#status", Label).render())
+
+
+async def test_pacman_lines_reach_the_log(pilot):
+    screen = await install(pilot)
+    await finish(pilot, screen)
+    text = "\n".join(strip.text for strip in screen.query_one("#log").lines)
+    assert ":: Synchronizing package databases..." in text
+
+
+async def test_a_search_with_no_match_is_not_us(pilot):
+    wizard = app.Wizard()
+    pilot.app.switch_screen(wizard)
+    await pilot.pause()
+    wizard.show_all_keymaps()
+    wizard.query_one("#keymap-search", Input).value = "zzzz"
+    await pilot.pause()
+    assert wizard.keymap() == ""
+    wizard.next()
+    assert wizard.step == 0
+
+
+async def test_a_searched_keymap_survives_a_resume(pilot):
+    system.save_state({"keymap": "dvorak"})
+    wizard = app.Wizard(start=1)
+    pilot.app.switch_screen(wizard)
+    await pilot.pause()
+    assert wizard.keymap() == "dvorak"
+    assert wizard.answers()["xkb_variant"] == "dvorak"
+    assert wizard.query_one("#keymap-all", OptionList).display
+
+
+def check_names():
+    for name in ("alex", "_a", "a-b_1"):
+        assert app.USERNAME_RE.fullmatch(name), name
+    for name in ("", "Alex", "1a", "a" * 33):
+        assert not app.USERNAME_RE.fullmatch(name), name
+    for name in ("starch", "a", "a-b", "a" * 63):
+        assert app.HOSTNAME_RE.fullmatch(name), name
+    for name in ("", "-a", "a-", "a" * 64):
+        assert not app.HOSTNAME_RE.fullmatch(name), name
+    for name in ("root", "wheel", "video", "sddm"):
+        assert system.reserved_user(name), name
+    assert not system.reserved_user("no-such-user-here")
+
+
+def check_keymaps():
+    """kmscon and the installed system have to be given the same layout."""
+    assert system.kmscon_xkb_lines("us") == ["xkb-layout=us"]
+    assert system.kmscon_xkb_lines("dvorak") == ["xkb-layout=us", "xkb-variant=dvorak"]
+    assert system.kmscon_xkb_lines("colemak") == ["xkb-layout=us", "xkb-variant=colemak"]
+    assert not any("terminate" in l for k in system.all_keymaps() for l in system.kmscon_xkb_lines(k))
+    for _, keymap in system.COMMON_KEYMAPS:
+        assert keymap in system.xkb_map(), f"{keymap} has no xkb layout"
+
+
+def check_kmscon_restart():
+    """Rewritten, and restarted, only when the layout really changes."""
+    conf = Path(os.environ["STARCH_WORK"]) / "kmscon.conf"
+    conf.write_text("font-name=x\nxkb-layout=us\n")
+    real = system.FAKE, system.run, system.on_kmscon, system.KMSCON_CONF
+    system.FAKE, system.run, system.on_kmscon = False, lambda *_: "", lambda: True
+    system.KMSCON_CONF = conf
+    try:
+        assert not system.apply_keymap("us")
+        assert system.apply_keymap("dvorak")
+        assert not system.apply_keymap("dvorak")
+        assert conf.read_text() == "font-name=x\nxkb-layout=us\nxkb-variant=dvorak\n"
+        assert system.apply_keymap("us")
+        assert conf.read_text() == "font-name=x\nxkb-layout=us\n"
+    finally:
+        system.FAKE, system.run, system.on_kmscon, system.KMSCON_CONF = real
+
+
+async def main():
+    for name, check in list(globals().items()):
+        if name.startswith("check_"):
+            check()
+        elif name.startswith("test_"):
+            system.STATE.unlink(missing_ok=True)
+            async with app.StarchInstaller().run_test(size=(120, 40)) as pilot:
+                await check(pilot)
+        else:
+            continue
+        print(f"ok   {name}")
+
+
+asyncio.run(main())

@@ -14,8 +14,8 @@ After that, drive it from the host:
     ./tools/vm-shell run 'hyprctl monitors'
 
 The agent polls /cmd, evaluates what it gets and POSTs the output to /out.
-This is a debugging aid for a VM you built and booted yourself; it is not
-authenticated and has no business on a network you share.
+There is no authentication, so it listens on loopback only, which is what
+QEMU's user networking connects 10.0.2.2 to.
 """
 
 import http.server
@@ -25,7 +25,8 @@ import sys
 import time
 
 PORT = 8099
-STATE = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "starch-vm-shell")
+# Where `run` and `serve` meet; .vm/ is test-boot.sh's.
+STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.vm/shell")
 
 AGENT = """#!/bin/bash
 while true; do
@@ -73,7 +74,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def serve():
     os.makedirs(STATE, exist_ok=True)
     socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer(("0.0.0.0", PORT), Handler) as server:
+    with socketserver.TCPServer(("127.0.0.1", PORT), Handler) as server:
         print(f"listening on {PORT}; in the guest run:")
         print(f"  curl -s http://10.0.2.2:{PORT}/agent.sh | bash &")
         server.serve_forever()

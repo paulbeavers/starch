@@ -27,6 +27,7 @@
 #     ::ok <text>       something finished
 #     ::warn <text>     something worth reading, not fatal
 #     ::fail <text>     the install stopped; the last event
+#     ::partial <text>  it stopped with Arch installed and bootable; the last event
 #     ::done            the install finished; the last event
 set -uo pipefail
 
@@ -39,6 +40,7 @@ WORK=/run/starch
 LOG=/var/log/starch-install.log
 MAPPER=root                         # /dev/mapper/root when encrypted
 ESP_GUID=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+XBOOTLDR_GUID=bc13c2ff-59e6-4262-a352-b275fd6f7172
 # x86_64 installs Arch Linux; aarch64, on Apple silicon virtual machines,
 # installs Arch Linux ARM. The medium only carries packages for its own.
 ARCH=$(uname -m)
@@ -48,6 +50,9 @@ ARCH=$(uname -m)
 declare -A ANS
 # shellcheck disable=SC1090
 source "$ANSWERS"
+rm -f "$ANSWERS"        # it holds the passwords
+# shellcheck source=installer/base-packages.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/base-packages.sh"
 
 mkdir -p "$WORK"
 : >"$LOG"; chmod 600 "$LOG"
@@ -73,39 +78,20 @@ spin() {
     return $rc
 }
 
-# The same panel-width test the medium's console font uses. CONSOLE_FONT goes
-# into the installed system's vconsole.conf, so its console and the disk
-# passphrase prompt are readable on a retina panel. 32px is the largest
-# Terminus has, and vconsole.conf cannot double a font the way setfont -d can.
-panel_width() {
-    local f w
-    for f in /sys/class/drm/card*-*/status; do
-        [[ $(cat "$f" 2>/dev/null) == connected ]] || continue
-        w=$(head -1 "${f%/status}/modes" 2>/dev/null | cut -dx -f1)
-        [[ $w =~ ^[0-9]+$ ]] && { echo "$w"; return; }
-    done
-    w=$(cut -d, -f1 /sys/class/graphics/fb0/virtual_size 2>/dev/null)
-    [[ $w =~ ^[0-9]+$ ]] && echo "$w"
-}
+# The installed system's console font, so its console and the disk passphrase
+# prompt are readable on a retina panel. 32px is the largest Terminus has, and
+# vconsole.conf cannot double a font the way setfont -d can. starch-install
+# measures the panel.
 CONSOLE_FONT=""
-w=$(panel_width)
-[[ -n $w && $w -ge 1920 ]] && CONSOLE_FONT=ter-v32b
+[[ ${STARCH_PANEL_WIDTH:-0} -ge 1920 ]] && CONSOLE_FONT=ter-v32b
 
 # The desktop's keyboard layout, written where localectl set-x11-keymap writes
-# it, converted from the console keymap by systemd's own table — the one
-# localectl uses. lucent's install.sh reads this file into Hyprland. US is
-# what everything defaults to, so a US install writes nothing, as by hand.
+# it, which is where lucent's install.sh reads it. US is the default everywhere,
+# so a US install writes nothing, as by hand.
 write_x11_keyboard() {
-    local km="${ANS[keymap]}" layout model variant options
-    [[ $km == us ]] && return 0
-    read -r _ layout model variant options _ < <(awk -v k="$km" '$1 == k' \
-        "$TARGET/usr/share/systemd/kbd-model-map" 2>/dev/null | head -1)
-    if [[ -z ${layout:-} ]]; then
-        warn "no desktop layout is known for the console keymap $km; the desktop stays US"
-        return 0
-    fi
-    [[ $variant == - ]] && variant=""
-    [[ $options == - ]] && options=""
+    [[ ${ANS[keymap]} == us ]] && return 0
+    local layout="${ANS[xkb_layout]}" model="${ANS[xkb_model]}"
+    local variant="${ANS[xkb_variant]}" options="${ANS[xkb_options]}"
     mkdir -p "$TARGET/etc/X11/xorg.conf.d"
     {
         echo '# Written by systemd-localed(8), read by systemd-localed and Xorg. It'"'"'s'
@@ -119,14 +105,13 @@ write_x11_keyboard() {
         [[ -n $variant ]] && echo "        Option \"XkbVariant\" \"$variant\""
         [[ -n $options ]] && echo "        Option \"XkbOptions\" \"$options\""
         echo 'EndSection'
-    } >"$TARGET/etc/X11/xorg.conf.d/00-keyboard.conf"
+    } >"$TARGET/etc/X11/xorg.conf.d/00-keyboard.conf" || fail "could not write the keyboard layout"
     ok "desktop keyboard: $layout${variant:+ ($variant)}"
 }
 
 # Undo the install's borrowing of the medium's repository. Runs on success and
 # on every failure after pacstrap: a target left pointing at a file:// mirror
-# that no longer exists cannot install or update anything after reboot, which
-# is exactly what the first failed install left behind.
+# could not install or update anything after reboot.
 REPO_MOUNTED=0
 release_repo() {
     if [[ $REPO_MOUNTED -eq 1 ]]; then
@@ -138,20 +123,38 @@ release_repo() {
 }
 
 # Unmount the target and close the LUKS mapping. After a failure as well as a
-# success: left open, they made the disk busy for the next attempt, which then
-# failed before it reached partitioning.
+# success: left open, they keep the disk busy for the next attempt.
 release_target() {
     sync
+    # pacstrap -K leaves a gpg-agent running in the target's keyring.
+    pkill -f -- "gpg-agent --homedir $TARGET/" && sleep 1
     umount -R "$TARGET" 2>/dev/null
     [[ -e /dev/mapper/$MAPPER ]] && cryptsetup close "$MAPPER" 2>/dev/null
     return 0
 }
 
+# The partitions this run added to a disk it shares. Removed on failure, so the
+# next attempt finds the same free space.
+ADDED=()
+remove_added() {
+    local p
+    for p in "${ADDED[@]}"; do
+        sgdisk -d "$(cat "/sys/class/block/${p##*/}/partition")" "${ANS[disk]}"
+    done
+    partprobe "${ANS[disk]}"
+}
+
+BOOTABLE=0      # set once the target boots by itself
 fail() {
     release_repo >/dev/null 2>&1
     [[ -d $TARGET/var/log ]] && cp "$LOG" "$TARGET/var/log/starch-install.log" 2>/dev/null
     release_target
-    printf '::fail %s\n' "$*"
+    if [[ $BOOTABLE -eq 1 ]]; then
+        printf '::partial %s\n' "$*"
+    else
+        remove_added >>"$LOG" 2>&1
+        printf '::fail %s\n' "$*"
+    fi
     exit 1
 }
 
@@ -179,13 +182,10 @@ wait_for() {
     done
 }
 
-# Mount a filesystem mkfs has only just made. On a Samsung 870 EVO the first
-# mount straight after mkfs.ext4 failed with "wrong fs type", left nothing in
-# the kernel log, and the same mount worked a minute later: the filesystem was
-# fine, the first look at it was not. A person installing by hand never sees
-# this, because they pause between the two commands. So the type is given
-# rather than probed for, udev gets to finish with the new filesystem first,
-# and a failure is retried, with the kernel's last words in the log each time.
+# Mount a filesystem mkfs has only just made. On some SSDs (a Samsung 870 EVO)
+# the first mount straight after mkfs fails with "wrong fs type" and the same
+# mount works a moment later. So the type is given rather than probed for, udev
+# finishes with the new filesystem first, and a failure is retried.
 mount_new() {
     local try
     udevadm settle 2>/dev/null
@@ -236,13 +236,38 @@ preflight() {
 }
 
 # ── disk ──────────────────────────────────────────────────────────────────────
+# Shut down whatever the live system started on the disk: LVM and RAID are
+# assembled by themselves at boot. Stops while the disk is still intact if
+# something will not let go.
+release_disk() {
+    local disk="$1" name type
+    while read -r name type; do
+        {
+            umount -A "$name"; swapoff "$name"
+            case $type in
+                lvm)   lvchange -an "$name" ;;
+                crypt) cryptsetup close "$name" ;;
+                raid*) mdadm --stop "$name" ;;
+            esac
+        } >>"$LOG" 2>&1
+    done < <(lsblk -lnpo NAME,TYPE "$disk" | tac)
+    udevadm settle 2>/dev/null
+    lsblk -nro TYPE,MOUNTPOINTS "$disk" | awk '($1 != "disk" && $1 != "part") || $2 != "" { exit 1 }' \
+        || fail "$disk is in use by something that could not be shut down; nothing was changed"
+}
+
 # Sets ESP, BOOT (the partition mounted at /boot, which is the ESP unless it is
 # too small), ROOT_PART and ROOT_DEV (the mapper device when encrypted).
 partition_erase() {
-    local disk="${ANS[disk]}"
+    local disk="${ANS[disk]}" p
     step "Partitioning $disk"
-    wipefs -af "$disk" >>"$LOG" 2>&1
-    sgdisk --zap-all "$disk" >>"$LOG" 2>&1
+    release_disk "$disk"
+    # The partitions first: an old LVM or RAID signature inside one would
+    # otherwise turn up again in the new partition at the same place.
+    while read -r p; do
+        wipefs -af "$p" >>"$LOG" 2>&1 || fail "could not clear $p"
+    done < <(lsblk -lnpo NAME "$disk" | tac)
+    sgdisk --zap-all "$disk" >>"$LOG" 2>&1      # fails on a damaged table, and clears it
     sgdisk --clear \
         --new=1:0:+1GiB --typecode=1:ef00 --change-name=1:EFI \
         --new=2:0:0     --typecode=2:8300 --change-name=2:starch \
@@ -255,50 +280,65 @@ partition_erase() {
     ok "$ROOT_PART  root"
 }
 
+# Another system's kernels or boot menu are on this EFI partition, mounted at $1.
+esp_has_system() {
+    compgen -G "$1/vmlinuz*" || compgen -G "$1/initramfs*" || compgen -G "$1/initrd*" \
+        || [[ -e $1/Image || -d $1/loader || -d $1/EFI/Linux ]]
+} >/dev/null
+
+# add_partition <size> <type> <name>: make one in the free space, named in NEW.
+add_partition() {
+    local disk="${ANS[disk]}" before
+    before=$(lsblk -lnpo NAME "$disk")
+    sgdisk -n "0:0:$1" -t "0:$2" -c "0:$3" "$disk" >>"$LOG" 2>&1 || fail "could not create the $3 partition"
+    NEW=$(new_partition "$disk" "$before") || fail "the new $3 partition did not appear"
+    ADDED+=("$NEW")
+}
+
 # Into the largest free block, with every existing partition left alone.
 #
 # The existing ESP is shared, so the firmware and systemd-boot see the other
-# system as they did. But Windows makes its ESP 100 MiB, and a kernel with
-# its initramfs does not fit beside Windows' own files. When
-# there is not room, /boot goes on a separate XBOOTLDR partition, which
+# system as they did. It is our /boot too only when it has room (Windows makes
+# it 100 MiB) and no other Linux keeps its kernels there: they have the same
+# names as ours. Otherwise /boot goes on a separate XBOOTLDR partition, which
 # systemd-boot reads natively, and the ESP is mounted at /efi.
 partition_alongside() {
-    local disk="${ANS[disk]}" before esp avail
+    local disk="${ANS[disk]}" avail why=""
     step "Adding partitions to the free space on $disk"
 
-    esp=$(lsblk -lnpo NAME,PARTTYPE "$disk" | awk -v g="$ESP_GUID" 'tolower($2)==g {print $1; exit}')
-    before=$(lsblk -lnpo NAME "$disk")
-    if [[ -z $esp ]]; then
-        sgdisk -n 0:0:+1GiB -t 0:ef00 -c 0:EFI "$disk" >>"$LOG" 2>&1 || fail "could not create an ESP"
-        esp=$(new_partition "$disk" "$before") || fail "the new ESP did not appear"
-        mkfs.fat -F32 -n EFI "$esp" >>"$LOG" 2>&1 || fail "mkfs.fat failed"
-        ok "$esp  new EFI system partition, 1 GiB"
-        before=$(lsblk -lnpo NAME "$disk")
+    ESP=$(lsblk -lnpo NAME,PARTTYPE "$disk" | awk -v g="$ESP_GUID" 'tolower($2)==g {print $1; exit}')
+    if [[ -n $ESP ]]; then
+        ok "$ESP  existing EFI system partition, shared"
+        mkdir -p "$WORK/esp"
+        mount_new -t vfat -o ro "$ESP" "$WORK/esp" || fail "could not read the existing ESP"
+        avail=$(df -B1 --output=avail "$WORK/esp" | tail -1)
+        if esp_has_system "$WORK/esp"; then
+            why="another system boots from the ESP"
+        elif [[ $avail -lt $((400 * 1024 ** 2)) ]]; then
+            why="only $(numfmt --to=iec "$avail") free on the ESP"
+        fi
+        umount "$WORK/esp"
     else
-        ok "$esp  existing EFI system partition, shared"
+        add_partition +1GiB ef00 EFI
+        ESP=$NEW
+        mkfs.fat -F32 -n EFI "$ESP" >>"$LOG" 2>&1 || fail "mkfs.fat failed"
+        ok "$ESP  new EFI system partition, 1 GiB"
     fi
-    ESP=$esp
 
-    mkdir -p "$WORK/esp"
-    mount_new -t vfat -o ro "$ESP" "$WORK/esp" || fail "could not read the existing ESP"
-    avail=$(df -B1 --output=avail "$WORK/esp" | tail -1)
-    umount "$WORK/esp"
-
-    if [[ $avail -ge $((400 * 1024 ** 2)) ]]; then
-        BOOT=$ESP; XBOOTLDR=""
-        ok "$(numfmt --to=iec "$avail") free on it, enough for the kernel"
-    else
-        sgdisk -n 0:0:+1GiB -t 0:ea00 -c 0:XBOOTLDR "$disk" >>"$LOG" 2>&1 \
-            || fail "could not create the /boot partition"
-        XBOOTLDR=$(new_partition "$disk" "$before") || fail "the new /boot partition did not appear"
+    BOOT=$ESP; XBOOTLDR=""
+    if [[ -n $why ]]; then
+        # systemd-boot reads one XBOOTLDR partition per disk, so a second would
+        # never be seen.
+        grep -qix "$XBOOTLDR_GUID" <<<"$(lsblk -lno PARTTYPE "$disk")" \
+            && fail "$disk already has a separate /boot partition from another Linux, and the firmware's boot menu can only use one; nothing was changed"
+        add_partition +1GiB ea00 XBOOTLDR
+        XBOOTLDR=$NEW; BOOT=$NEW
         mkfs.fat -F32 -n BOOT "$XBOOTLDR" >>"$LOG" 2>&1 || fail "mkfs.fat failed"
-        BOOT=$XBOOTLDR
-        ok "$XBOOTLDR  /boot, 1 GiB  (only $(numfmt --to=iec "$avail") free on the ESP)"
-        before=$(lsblk -lnpo NAME "$disk")
+        ok "$XBOOTLDR  /boot, 1 GiB  ($why)"
     fi
 
-    sgdisk -n 0:0:0 -t 0:8300 -c 0:starch "$disk" >>"$LOG" 2>&1 || fail "could not create the root partition"
-    ROOT_PART=$(new_partition "$disk" "$before") || fail "the new root partition did not appear"
+    add_partition 0 8300 starch
+    ROOT_PART=$NEW
     ok "$ROOT_PART  root, $(numfmt --to=iec "$(blockdev --getsize64 "$ROOT_PART")")"
 }
 
@@ -354,38 +394,24 @@ format_and_mount() {
 
 # ── base system ───────────────────────────────────────────────────────────────
 # What the install guide pacstraps, and nothing more: everything on top comes
-# from install.sh, exactly as it would on a machine installed by hand.
-#
-# Arch Linux ARM's install is the same with two names changed: its generic
-# kernel is linux-aarch64, and archlinuxarm-keyring has to be asked for, since
-# nothing depends on it — without it the target's pacman can verify none of
-# its own packages. There is no microcode package for it to want.
-#
-# This list is offline_pkgs in build.sh too: change both.
+# from install.sh, exactly as it would on a machine installed by hand. The lists
+# are in base-packages.sh.
 install_base() {
     step "Installing Arch"
     local -a pkgs
-    if [[ $ARCH == aarch64 ]]; then
-        pkgs=(base linux-aarch64 archlinuxarm-keyring linux-firmware sudo networkmanager dosfstools)
-    else
-        pkgs=(base linux linux-firmware sudo networkmanager dosfstools)
-        case $(awk -F': ' '/^vendor_id/ {print $2; exit}' /proc/cpuinfo) in
-            GenuineIntel) pkgs+=(intel-ucode) ;;
-            AuthenticAMD) pkgs+=(amd-ucode) ;;
-        esac
-    fi
-    [[ ${ANS[fstype]} == btrfs ]] && pkgs+=(btrfs-progs)
-    # The boot splash is starch's, so it is installed here rather than by
-    # install.sh, which runs on machines starch does not own.
-    pkgs+=(plymouth)
-    [[ -n $CONSOLE_FONT ]] && pkgs+=(terminus-font)
-    # The bluetooth half of the Broadcom chipsets in Intel MacBooks. It is
-    # AUR-only, so a hand-installed Mac would build it with an AUR helper; the
-    # medium carries it prebuilt in starch-local. Wireless is install.sh's job,
-    # including the wl driver and the headers it builds against.
-    if [[ $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) == "Apple Inc." ]] \
-       && [[ -f $LOCALREPO/starch-local.db ]]; then
-        pkgs+=(broadcom-bt-firmware)
+    mapfile -t pkgs < <(base_packages "$ARCH")
+    [[ ${#pkgs[@]} -gt 0 ]] || fail "no package list for $ARCH"
+    case $(awk -F': ' '/^vendor_id/ {print $2; exit}' /proc/cpuinfo) in
+        GenuineIntel) pkgs+=("${BASE_INTEL[@]}") ;;
+        AuthenticAMD) pkgs+=("${BASE_AMD[@]}") ;;
+    esac
+    [[ ${ANS[fstype]} == btrfs ]] && pkgs+=("${BASE_BTRFS[@]}")
+    [[ -n $CONSOLE_FONT ]] && pkgs+=("${BASE_CONSOLE_FONT[@]}")
+    # The bluetooth half of the Broadcom chipsets in Intel MacBooks. Wireless
+    # is install.sh's job.
+    if [[ $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) == "Apple Inc." \
+          && -f $LOCALREPO/starch-local.db ]]; then
+        pkgs+=("${BASE_APPLE[@]}")
     fi
 
     # -K a fresh keyring in the target, populated from archlinux-keyring as it
@@ -395,29 +421,33 @@ install_base() {
         || fail "pacstrap failed"
     # The mirrorlist pacman-mirrorlist just installed, kept so the real one can
     # be written from it whatever happens next.
-    cp "$TARGET/etc/pacman.d/mirrorlist" "$WORK/mirrorlist.stock"
+    cp "$TARGET/etc/pacman.d/mirrorlist" "$WORK/mirrorlist.stock" || fail "pacstrap left no mirrorlist"
 }
 
 configure_system() {
     step "Configuring the system"
     local u="${ANS[username]}"
 
-    genfstab -U "$TARGET" >>"$TARGET/etc/fstab"
+    genfstab -U "$TARGET" >>"$TARGET/etc/fstab" && findmnt -n --tab-file "$TARGET/etc/fstab" / >/dev/null \
+        || fail "could not write fstab"
     ok "fstab"
 
-    ln -sf "/usr/share/zoneinfo/${ANS[timezone]}" "$TARGET/etc/localtime"
-    arch-chroot "$TARGET" hwclock --systohc >>"$LOG" 2>&1
-    sed -i 's/^#\(en_US.UTF-8 UTF-8\)/\1/' "$TARGET/etc/locale.gen"
-    arch-chroot "$TARGET" locale-gen >>"$LOG" 2>&1
-    echo "LANG=en_US.UTF-8" >"$TARGET/etc/locale.conf"
+    ln -sf "/usr/share/zoneinfo/${ANS[timezone]}" "$TARGET/etc/localtime" || fail "could not set the timezone"
+    arch-chroot "$TARGET" hwclock --systohc >>"$LOG" 2>&1 || warn "could not set the hardware clock"
+    sed -i 's/^#\(en_US.UTF-8 UTF-8\)/\1/' "$TARGET/etc/locale.gen" \
+        && arch-chroot "$TARGET" locale-gen >>"$LOG" 2>&1 \
+        && echo "LANG=en_US.UTF-8" >"$TARGET/etc/locale.conf" \
+        || fail "could not set the locale"
     # vconsole.conf only when there is something to say, as the guide has it:
     # a US machine with a normal panel keeps the file systemd ships.
     if [[ ${ANS[keymap]} != us || -n $CONSOLE_FONT ]]; then
-        echo "KEYMAP=${ANS[keymap]}" >"$TARGET/etc/vconsole.conf"
-        [[ -n $CONSOLE_FONT ]] && echo "FONT=$CONSOLE_FONT" >>"$TARGET/etc/vconsole.conf"
+        {
+            echo "KEYMAP=${ANS[keymap]}"
+            [[ -z $CONSOLE_FONT ]] || echo "FONT=$CONSOLE_FONT"
+        } >"$TARGET/etc/vconsole.conf" || fail "could not write vconsole.conf"
     fi
     write_x11_keyboard
-    echo "${ANS[hostname]}" >"$TARGET/etc/hostname"
+    echo "${ANS[hostname]}" >"$TARGET/etc/hostname" || fail "could not set the hostname"
     ok "${ANS[timezone]}, en_US.UTF-8, keyboard ${ANS[keymap]}, hostname ${ANS[hostname]}"
 
     # useradd's own default shell, as by hand: /usr/bin/bash, not /bin/bash.
@@ -441,15 +471,30 @@ configure_system() {
     for unit in emergency rescue; do
         mkdir -p "$TARGET/etc/systemd/system/$unit.service.d"
         printf '[Service]\nEnvironment=SYSTEMD_SULOGIN_FORCE=1\n' \
-            >"$TARGET/etc/systemd/system/$unit.service.d/sulogin-force.conf"
+            >"$TARGET/etc/systemd/system/$unit.service.d/sulogin-force.conf" \
+            || fail "could not set up emergency mode"
     done
     ok "emergency mode opens a shell with root locked"
-    # Enabling the network manager is an install-guide step, so it happens
-    # here, not only in install.sh: when install.sh failed, the machine came
-    # up with NetworkManager installed and nothing started it, so it had no
-    # network to fix itself with. Nothing else is enabled here.
-    arch-chroot "$TARGET" systemctl enable NetworkManager.service >>"$LOG" 2>&1
+
+    # An install-guide step, so it happens here: if install.sh fails, the
+    # machine still comes up with a network to fix itself with.
+    arch-chroot "$TARGET" systemctl enable NetworkManager.service >>"$LOG" 2>&1 \
+        || fail "could not enable NetworkManager"
     ok "NetworkManager enabled"
+}
+
+# Name our boot loader to the firmware, ahead of the other system's. In a chroot
+# bootctl leaves the firmware's variables alone. A disk of our own boots without
+# an entry, by the fallback path.
+add_firmware_entry() {
+    local loader='\EFI\systemd\systemd-bootx64.efi' uuid part
+    [[ $ARCH == aarch64 ]] && loader='\EFI\systemd\systemd-bootaa64.efi'
+    uuid=$(blkid -s PART_ENTRY_UUID -o value -p "$ESP")
+    part=$(cat "/sys/class/block/${ESP##*/}/partition")
+    grep -qiF "$uuid" <<<"$(efibootmgr | grep -iF "$loader")" && return 0
+    efibootmgr --quiet --create --disk "${ANS[disk]}" --part "$part" --loader "$loader" \
+        --label "Linux Boot Manager" >>"$LOG" 2>&1 \
+        || warn "could not add starch to the firmware's boot menu; choose this disk there if another system starts"
 }
 
 # ── boot ──────────────────────────────────────────────────────────────────────
@@ -465,7 +510,7 @@ install_boot() {
     local conf="$TARGET/etc/mkinitcpio.conf" opts root_uuid luks_uuid
 
     if [[ ${ANS[encrypt]} == yes ]]; then
-        luks_uuid=$(blkid -s UUID -o value "$ROOT_PART")
+        luks_uuid=$(blkid -s UUID -o value "$ROOT_PART") || fail "no UUID on $ROOT_PART"
         # The systemd-based initramfs is mkinitcpio's default and wants
         # sd-encrypt; a config still on the busybox hooks wants encrypt and a
         # different kernel argument. Either way the hook goes after block,
@@ -478,8 +523,9 @@ install_boot() {
             sed -i -E '/^HOOKS=/ s/\bblock\b/block encrypt/' "$conf"
             opts="cryptdevice=UUID=$luks_uuid:$MAPPER root=/dev/mapper/$MAPPER"
         fi
+        grep -qE '^HOOKS=.*\b(sd-)?encrypt\b' "$conf" || fail "could not add the hook that unlocks the disk"
     else
-        root_uuid=$(blkid -s UUID -o value "$ROOT_DEV")
+        root_uuid=$(blkid -s UUID -o value "$ROOT_DEV") || fail "no UUID on $ROOT_DEV"
         opts="root=UUID=$root_uuid"
     fi
     opts+=" rw"
@@ -489,32 +535,47 @@ install_boot() {
     # straight after whichever of systemd or udev starts the initramfs. It has
     # to come before sd-encrypt too, or the passphrase is asked for on a text
     # console behind the splash. Escape still shows the text at any point.
-    mkdir -p "$TARGET/usr/share/plymouth/themes/starch"
-    cp /usr/share/plymouth/themes/starch/* "$TARGET/usr/share/plymouth/themes/starch/"
-    printf '[Daemon]\nTheme=starch\nShowDelay=0\n' >"$TARGET/etc/plymouth/plymouthd.conf"
+    mkdir -p "$TARGET/usr/share/plymouth/themes/starch" \
+        && cp /usr/share/plymouth/themes/starch/* "$TARGET/usr/share/plymouth/themes/starch/" \
+        && printf '[Daemon]\nTheme=starch\nShowDelay=0\n' >"$TARGET/etc/plymouth/plymouthd.conf" \
+        || warn "could not install the boot splash theme"
     sed -i -E '/^HOOKS=/ s/\b(systemd|udev)\b/\1 plymouth/' "$conf"
     grep -qE '^HOOKS=.*\bplymouth\b' "$conf" || warn "could not add the plymouth hook; no splash"
     opts+=" quiet splash loglevel=3 rd.udev.log_level=3 vt.global_cursor_default=0"
 
     spin "Building the initramfs" arch-chroot "$TARGET" mkinitcpio -P || fail "mkinitcpio failed"
 
+    # bootctl writes a loader.conf of its own when there is none.
+    local shared_menu=0
+    [[ -n $XBOOTLDR && -e $TARGET/efi/loader/loader.conf ]] && shared_menu=1
+
     local -a paths=(--esp-path=/boot)
     [[ -n $XBOOTLDR ]] && paths=(--esp-path=/efi --boot-path=/boot)
     spin "bootctl install" arch-chroot "$TARGET" bootctl install "${paths[@]}" \
         || fail "bootctl install failed"
 
-    local entries="$TARGET/boot/loader/entries" loader
-    loader="$TARGET$( [[ -n $XBOOTLDR ]] && echo /efi || echo /boot)/loader/loader.conf"
-    mkdir -p "$entries"
-    # One entry. mkinitcpio's preset builds only the default image now, so a
-    # fallback entry would name a file that does not exist.
-    local kernel=/vmlinuz-linux
+    local kernel=/vmlinuz-linux initrd=/initramfs-linux.img esp="$TARGET/boot" entry=starch n=1
     [[ $ARCH == aarch64 ]] && kernel=/Image
-    printf 'title   starch\nlinux   %s\ninitrd  /initramfs-linux.img\noptions %s\n' \
-        "$kernel" "$opts" >"$entries/starch.conf"
-    printf 'default starch.conf\ntimeout 3\neditor  yes\n' >"$loader"
-    ok "systemd-boot, entry starch"
+    [[ -n $XBOOTLDR ]] && esp="$TARGET/efi"
+    # An earlier starch on this disk may have the name already.
+    while [[ -e $esp/loader/entries/$entry.conf ]]; do entry=starch-$((++n)); done
+
+    # One entry: mkinitcpio's preset builds only the default image.
+    mkdir -p "$TARGET/boot/loader/entries" \
+        && printf 'title   starch\nlinux   %s\ninitrd  %s\noptions %s\n' \
+            "$kernel" "$initrd" "$opts" >"$TARGET/boot/loader/entries/$entry.conf" \
+        || fail "could not write the boot entry"
+    if [[ $shared_menu -eq 1 ]]; then
+        warn "this disk's boot menu settings are kept; choose starch in the menu, or hold the space bar at power-on if none appears"
+    else
+        printf 'default %s.conf\ntimeout 3\neditor  yes\n' "$entry" >"$esp/loader/loader.conf" \
+            || fail "could not write loader.conf"
+    fi
+    [[ ${ANS[mode]} == alongside ]] && add_firmware_entry
+    [[ -s $TARGET/boot$kernel && -s $TARGET/boot$initrd ]] || fail "the kernel or its initramfs is missing from /boot"
+    ok "systemd-boot, entry $entry"
     [[ -n $XBOOTLDR ]] && ok "ESP at /efi, kernels on the XBOOTLDR partition at /boot"
+    BOOTABLE=1
 }
 
 # ── the desktop ───────────────────────────────────────────────────────────────
@@ -526,12 +587,11 @@ install_desktop() {
     step "Installing the Hyprland desktop"
     local u="${ANS[username]}" home="/home/${ANS[username]}"
 
-    cp -r "$LUCENT_SRC" "$TARGET$home/lucent" || fail "could not copy the desktop setup"
-    arch-chroot "$TARGET" chown -R "$u:$u" "$home/lucent"
+    cp -R "$LUCENT_SRC" "$TARGET$home/lucent" || fail "could not copy the desktop setup"
+    arch-chroot "$TARGET" chown -R "$u:$u" "$home/lucent" || fail "could not hand the desktop setup to $u"
 
-    # Not under /run or /tmp: arch-chroot mounts a fresh tmpfs over both inside
-    # the chroot, which hid a bind mount at /run/starch-repo and failed every
-    # install at this step with "could not find core.db".
+    # Not under /run or /tmp: arch-chroot mounts over both inside the chroot,
+    # which would hide the bind mount.
     mkdir -p "$TARGET/var/cache/starch-repo"
     mount --bind "$REPO" "$TARGET/var/cache/starch-repo" || fail "could not mount the repository"
     echo 'Server = file:///var/cache/starch-repo' >"$TARGET/etc/pacman.d/mirrorlist"
@@ -544,8 +604,7 @@ install_desktop() {
     local rc=$?
 
     release_repo
-    [[ $rc -eq 0 ]] || fail "the desktop install failed. Arch itself is installed and boots;
-    after rebooting, log in and run:  ~/lucent/install.sh"
+    [[ $rc -eq 0 ]] || fail "the desktop install failed"
 }
 
 # The mirrorlist pacman-mirrorlist ships, with the worldwide geo mirror turned
@@ -573,8 +632,8 @@ write_mirrorlist() {
 finish() {
     step "Finishing"
     release_repo
-    cp "$LOG" "$TARGET/var/log/starch-install.log" && chmod 600 "$TARGET/var/log/starch-install.log"
-    ok "this install's log is at /var/log/starch-install.log"
+    cp "$LOG" "$TARGET/var/log/starch-install.log" && chmod 600 "$TARGET/var/log/starch-install.log" \
+        && ok "this install's log is at /var/log/starch-install.log"
     release_target
     echo "::done"
 }

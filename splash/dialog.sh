@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
-# The password dialog's pieces.
-#
-# two-step loads the lock image when it shows the splash, not when it first
-# needs a password — so a theme without these does not merely lack a dialog, it
-# fails to start at all and Plymouth falls back to the text splash. That is
-# exactly what happened the first time: the theme loaded, `loading lock image`
-# was the last thing it logged, and the boot showed a generic grey screen.
-#
-# Drawn rather than set from a font, so there is no dependency on a particular
-# icon set being installed and no guessing at codepoints.
+# The password dialog's pieces, into theme/. two-step loads them when it shows
+# the splash, so without them there is no splash at all.
 set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 TEXT='#cdd6f4'
 DIM='#6c7086'

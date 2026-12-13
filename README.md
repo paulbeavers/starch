@@ -29,9 +29,9 @@ rather than a black box you maintain around.
 principle, and it is not negotiable: the result must be the same as installing
 Arch from the install guide and then running lucent's `install.sh`. The only
 deliberate differences are the boot splash, a rescue shell that works with root
-locked, a readable console font on high-density panels, and the Broadcom
-bluetooth firmware on Intel MacBooks. The installer runs
-pacstrap, then lucent's `install.sh` in a chroot — what someone following the
+locked, a readable console font on high-density panels, the Broadcom
+bluetooth firmware on Intel MacBooks, and the installer's log in `/var/log`.
+The installer runs pacstrap, then lucent's `install.sh` in a chroot — what someone following the
 Arch install guide does before cloning the desktop and running its script. It
 does not copy the medium onto the disk, so there is nothing of the medium to
 remove afterwards.
@@ -52,12 +52,15 @@ build-all-aarch64.sh  builds the Apple silicon VM ISO, on a Mac (in Docker) or
                       an Arch Linux ARM machine
 build.sh              assembles the archiso profile and runs mkarchiso; both
                       of the above call it
-extract-packages.sh   derives the package list from the submodule's install.sh
+extract-packages.sh   lists every package lucent's install.sh can ask for
 installer/            the installer: starch_installer (the Textual front end),
-                      starch-backend (the install), starch-install and
-                      starch-session (launchers); broadcom-live, for the
-                      medium's own wireless
+                      starch-backend (the install), base-packages.sh (what it
+                      pacstraps), starch-install and starch-session
+                      (launchers); broadcom-live, for the medium's own wireless
+airootfs/             files that go on the medium as they are; airootfs.x86_64/
+                      only on the PC one
 splash/               the Plymouth theme both boots wear
+tests/                run them with tests/run
 tools/build-aur-x86_64.sh  builds what the official repos do not carry
 tools/build-in-docker-aarch64.sh, tools/docker-aarch64/
                       the Arch Linux ARM build container, for Macs
@@ -79,18 +82,23 @@ Zorin, elementary). It works out which of the three it is from
 Hyprland comes from; everything it deploys is the same on all of them.
 
 **This ISO is still Arch**, and that is the only thing it will ever install:
-the package list `extract-packages.sh` derives from `install.sh` is the Arch
-one, by column — the Fedora and Ubuntu lists are deliberately indented out of
-its reach. The other two distributions matter only when the desktop repo is
+the package lists come from lucent's `lib/packages-arch.sh`, which has only the
+Arch ones. The other two distributions matter only when the desktop repo is
 used directly. Its README covers what differs on each.
 
 ```bash
-git clone git@github.com:paulbeavers/starch.git
+git clone https://github.com/paulbeavers/starch.git
 ```
 
 That is all the git there is to do: the build scripts below check out the
 submodule, and bring it and this repository up to date, every time they run.
-A commit in lucent is recorded here by its own post-commit hook.
+A commit in lucent is recorded here by its own post-commit hook. The submodule's
+address is https, so that anyone can build; to push from inside `lucent/`, give
+that checkout an address that can:
+
+```bash
+git -C lucent remote set-url --push origin git@github.com:paulbeavers/lucent.git
+```
 
 ## Build
 
@@ -122,8 +130,8 @@ The order matters more than it looks. One package is not in the official
 repositories — the Broadcom bluetooth firmware for Intel MacBooks — so it is
 built first into `localrepo/`, and `build.sh` refuses to start without it.
 `localrepo/` is gitignored because it holds built packages rather than source,
-so a fresh clone has to build it before its first ISO. Both scripts skip it
-when it is already built; `./tools/build-aur-x86_64.sh --force` rebuilds anyway.
+so a fresh clone has to build it before its first ISO. It is built from one
+pinned AUR commit, and again only when that pin moves.
 
 Everything else — including, perhaps surprisingly, `broadcom-wl-dkms` — comes
 from the official repositories.
@@ -137,6 +145,7 @@ Other useful modes:
 ```bash
 ./build.sh --check                # verify prerequisites, build nothing
 ./build.sh --assemble             # lay out the profile, no root, no build
+tests/run                         # the tests; GitHub runs them too
 ```
 
 Test it without burning anything:
@@ -194,7 +203,34 @@ ISO has been published.
 
 Each ISO carries the starch and lucent commits it was built from in its volume
 label. `deploy-web.sh` reads them and refuses an ISO that is behind what is on
-GitHub, before uploading anything; `--allow-stale` publishes it as it is.
+GitHub, before uploading anything, and a page that is not what is on GitHub;
+`--allow-stale` publishes them as they are.
+
+### Signing
+
+`deploy-web.sh` signs every ISO it uploads, and refuses to upload one it cannot
+sign. The public key is `signing-key.asc` in this directory, and that file is the
+only setting: whichever key it holds is the one used. To check an ISO, with its
+`.sig` from the website in the same folder:
+
+```bash
+gpg --import signing-key.asc
+gpg --verify starch-2027.01-x86_64.iso.sig starch-2027.01-x86_64.iso
+```
+
+To make the key, once, on one of the two machines that publish:
+
+```bash
+gpg --quick-generate-key 'starch ISO signing' ed25519 sign never
+gpg --armor --export 'starch ISO signing' > signing-key.asc
+git add signing-key.asc && git commit -m 'The key ISOs are signed with' && git push
+```
+
+and to give the other one its secret half, and keep a copy somewhere safe:
+
+```bash
+gpg --armor --export-secret-keys 'starch ISO signing' | ssh <the other machine> gpg --batch --import
+```
 
 ## What the ISO is
 
@@ -236,7 +272,7 @@ only the target's mirrorlist points at the medium; pacman.conf is the stock one,
 so whatever `install.sh` tunes in it is what the installed system keeps. The
 real mirrorlist is written last.
 
-That is why the ISO is ~3GB. The repository carries every graphics vendor's
+That is why the ISO is 3.7GB. The repository carries every graphics vendor's
 driver and the Broadcom wireless one, because it cannot know what it will be
 installed onto — and `install.sh` installs only what the hardware in front of
 it needs.
@@ -258,26 +294,18 @@ the worst possible place to find out.
 
 | Layer | Source |
 |---|---|
-| Live system | releng, plus Textual, kmscon, the disk tools and the splash |
-| Offline repository | `extract-packages.sh` (from `install.sh`) and the installer's own list, resolved by pacman at build time |
+| Live system | releng, plus Textual, kmscon, the disk tools, the splash and `airootfs/` |
+| Offline repository | `extract-packages.sh` and `installer/base-packages.sh`, resolved by pacman at build time |
 | AUR packages | `localrepo/`, built by `tools/build-aur-x86_64.sh` |
 | The installer | `installer/` — Textual front end, bash back end |
-| The desktop repo | the `lucent` submodule, by allowlist |
+| The desktop repo | the `lucent` submodule; the build stops on anything in it that `build.sh` does not say to ship or leave |
 | Boot behaviour | tty1 runs the installer; other VTs are root shells |
 
 ## Rebuilding later
 
-```bash
-./build.sh --clean && sudo ./build.sh
-```
-
-Cleaning matters. `mkarchiso` records finished steps in the work directory and
-skips them on a rerun, so reusing one silently repackages the previous
-download. `build.sh` clears it by default; `--reuse` opts back in when you are
-iterating on something other than the package set.
-
-A clean rebuild picks up current Arch packages automatically, and picks up new
-bootloader configs whenever `archiso` itself is updated.
+Run the build script again. Every build starts from an empty work directory,
+so it picks up current Arch packages, and new bootloader configs whenever
+`archiso` itself is updated. `sudo ./build.sh --clean` frees the space.
 
 ## Caveats
 
@@ -289,5 +317,5 @@ bootloader configs whenever `archiso` itself is updated.
   to a plain framebuffer, because QEMU cannot screenshot a GL surface.
 - `test-boot.sh` boots the x86_64 ISO only. Test the aarch64 one in UTM or
   VMware Fusion on the Mac.
-- The Broadcom driver is chosen from a list of eight PCI IDs. Anything else is
+- The Broadcom driver is chosen from a list of six PCI IDs. Anything else is
   left to the in-kernel drivers, which handle most modern Broadcom parts.

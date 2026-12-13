@@ -1,101 +1,80 @@
 #!/usr/bin/env bash
-# Build the packages starch needs from the AUR into a local pacman repo that
-# build.sh installs from.
+# Build the packages starch needs from the AUR into localrepo/, the pacman
+# repository build.sh copies onto the medium.
 #
-# mkarchiso installs from repositories, not from files, so an AUR package has
-# to exist in a repo before the ISO can pull it in. This builds them once into
-# localrepo/; build.sh adds that directory to the profile's pacman.conf.
-#
-# Everything else comes from the official repositories — including, perhaps
-# surprisingly, broadcom-wl-dkms, which is in extra.
-#
-# Run it as yourself, not as root: makepkg refuses to run as root and calls
-# sudo itself for the dependencies it needs.
-#
-#     ./tools/build-aur-x86_64.sh              build anything missing or out of date
+#     ./tools/build-aur-x86_64.sh              build what is missing
 #     ./tools/build-aur-x86_64.sh --force      rebuild everything
+#
+# Run it as yourself: makepkg refuses to run as root, and calls sudo itself for
+# the dependencies it needs.
 set -euo pipefail
 
-# Package, and why it is here.
+# Package and AUR commit. The result is installed as root without a signature,
+# so only a commit someone has read gets built. To move a pin: read
+# `git diff <old> <new>` in .build-aur/<package>, then put the new hash here.
 AUR_PACKAGES=(
-    broadcom-bt-firmware  # BCM20702 bluetooth, in the same MacBooks
+    "broadcom-bt-firmware ebb3a1cd68bc9034bb25a00b8ba85b9e1b69590b"
 )
 
-# Those are for Intel MacBooks, and the aarch64 medium is for Apple silicon
-# virtual machines, which have no Broadcom hardware. There it has no AUR
-# packages, and build.sh does not look for a local repository.
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=tools/lib.sh
+source "$HERE/tools/lib.sh"
+REPO="$HERE/localrepo"
+WORK="$HERE/.build-aur"
+DB=starch-local
+
+# The only AUR package is for Intel MacBooks, and aarch64 is virtual machines.
 if [[ $(uname -m) != x86_64 ]]; then
-    echo "    no AUR packages on $(uname -m); nothing to build"
+    ok "no AUR packages on $(uname -m); nothing to build"
     exit 0
 fi
 
-HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-REPO="$HERE/localrepo"
-WORK="$HERE/.build-aur"
-DB="starch-local"
-AUR=https://aur.archlinux.org
-
-C_B=$'\e[1;34m'; C_G=$'\e[1;32m'; C_R=$'\e[1;31m'; C_0=$'\e[0m'
-step() { printf '\n%s==>%s %s\n' "$C_B" "$C_0" "$*"; }
-ok()   { printf '    %s✓%s %s\n' "$C_G" "$C_0" "$*"; }
-die()  { printf '\n%sERROR:%s %s\n' "$C_R" "$C_0" "$*" >&2; exit 1; }
-
 [[ $EUID -ne 0 ]] || die "run this as yourself; makepkg will not run as root."
 command -v makepkg >/dev/null || die "base-devel is not installed:  sudo pacman -S base-devel"
-command -v repo-add >/dev/null || die "repo-add is missing (it comes with pacman)."
 command -v git >/dev/null || die "git is not installed."
 
 FORCE=0
 [[ ${1:-} == --force ]] && FORCE=1
 
 mkdir -p "$WORK" "$REPO"
-
-for pkg in "${AUR_PACKAGES[@]}"; do
+keep=()
+for entry in "${AUR_PACKAGES[@]}"; do
+    read -r pkg commit <<<"$entry"
     step "$pkg"
+    src="$WORK/$pkg"
+    # Which commit the package in the repository came from, so that moving the
+    # pin rebuilds it.
+    stamp="$REPO/$pkg.commit"
 
-    # Already built and not being forced? Leave it.
-    if [[ $FORCE -eq 0 ]] && compgen -G "$REPO/$pkg-*.pkg.tar.*" >/dev/null; then
-        ok "already in the repo: $(basename "$(compgen -G "$REPO/$pkg-*.pkg.tar.*" | head -1)")"
-        continue
+    if [[ $FORCE -eq 1 || $(cat "$stamp" 2>/dev/null) != "$commit" ]]; then
+        if [[ -d $src/.git ]]; then
+            git -C "$src" fetch --quiet origin
+        else
+            git clone --quiet "https://aur.archlinux.org/$pkg.git" "$src" \
+                || die "could not clone $pkg from the AUR"
+        fi
+        git -C "$src" checkout --quiet --force --detach "$commit" \
+            || die "the AUR no longer has $pkg at $commit"
+        [[ $(git -C "$src" rev-parse HEAD) == "$commit" ]] \
+            || die "$pkg is not at the pinned commit $commit"
+
+        rm -f "$src"/*.pkg.tar.* "$REPO/$pkg"-[0-9]*.pkg.tar.* "$stamp"
+        ( cd "$src" && makepkg --syncdeps --cleanbuild --force --noconfirm ) \
+            || die "$pkg failed to build; its PKGBUILD is in $src"
+        rm -f "$src"/*-debug-*.pkg.tar.*
+        mv "$src"/*.pkg.tar.* "$REPO"/
+        echo "$commit" > "$stamp"
     fi
-
-    if [[ -d $WORK/$pkg/.git ]]; then
-        git -C "$WORK/$pkg" fetch --quiet origin
-        git -C "$WORK/$pkg" reset --hard --quiet origin/master
-    else
-        git clone --quiet "$AUR/$pkg.git" "$WORK/$pkg" \
-            || die "could not clone $pkg from the AUR"
-    fi
-    ok "$(git -C "$WORK/$pkg" log -1 --format='%h %s')"
-
-    ( cd "$WORK/$pkg" && makepkg --syncdeps --cleanbuild --force --noconfirm ) \
-        || die "$pkg failed to build. The output above says why; its PKGBUILD is in $WORK/$pkg."
-
-    # Not the -debug packages: detached symbols nothing installs, and every
-    # byte would ride along in the squashfs.
-    for built in "$WORK/$pkg"/*.pkg.tar.*; do
-        case "$built" in *-debug-*) continue ;; esac
-        mv -f "$built" "$REPO"/
-    done
-    rm -f "$WORK/$pkg"/*-debug-*.pkg.tar.*
-    ok "built"
+    built="$(compgen -G "$REPO/$pkg-[0-9]*.pkg.tar.*")" || die "$pkg is not in $REPO"
+    keep+=("$built")
+    ok "$(basename "$built"), from ${commit:0:12}"
 done
 
+# The medium copies this directory whole, so anything off the list goes.
 step "Indexing $REPO"
-rm -f "$REPO"/*-debug-*.pkg.tar.*
-# Anything no longer on the list goes. The medium copies this directory whole,
-# so a package dropped from AUR_PACKAGES would otherwise ride along forever —
-# Calamares, 60MB, after the installer stopped using it.
-for built in "$REPO"/*.pkg.tar.*; do
-    name="$(pacman -Qqp "$built" 2>/dev/null)" || continue
-    [[ " ${AUR_PACKAGES[*]} " == *" $name "* ]] && continue
-    rm -f "$built"
-    ok "removed $name, which is no longer on the list"
+for file in "$REPO"/*.pkg.tar.*; do
+    [[ " ${keep[*]} " == *" $file "* ]] || { rm -f "$file"; ok "removed $(basename "$file")"; }
 done
 rm -f "$REPO/$DB.db"* "$REPO/$DB.files"*
-repo-add --quiet "$REPO/$DB.db.tar.zst" "$REPO"/*.pkg.tar.*
-ok "$(ls -1 "$REPO"/*.pkg.tar.* | wc -l) package(s)"
-ls -lh "$REPO"/*.pkg.tar.* | awk '{print "      " $9 "  " $5}'
-
-step "Done"
-echo "    Now build the ISO as usual:  sudo ./build.sh"
+repo-add --quiet "$REPO/$DB.db.tar.zst" "${keep[@]}"
+ok "${#keep[@]} package(s)"

@@ -1,3 +1,3 @@
 [submodule "lucent"]
 	path = lucent
-	url = git@github.com:paulbeavers/lucent.git
+	url = https://github.com/paulbeavers/lucent.git

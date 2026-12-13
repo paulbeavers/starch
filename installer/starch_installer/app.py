@@ -23,7 +23,7 @@ from textual.widgets import (
     Button, ContentSwitcher, DataTable, Input, Label, OptionList, ProgressBar,
     RadioButton, RadioSet, RichLog, Static, Switch,
 )
-from textual.widgets.option_list import Option
+from textual.widgets.option_list import Option, OptionDoesNotExist
 
 from . import system
 
@@ -36,11 +36,8 @@ LOGO = r"""
 ╚══════╝   ╚═╝   ╚═╝  ╚═╝╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝
 """.strip("\n")
 
-# starch's colours, as on the website and the boot splash: the sapphire-to-
-# blue gradient with lavender at the top of the mark, on Catppuccin's darkest
-# base. Text is brighter than Catppuccin's and muted text much brighter than
-# Textual's dimmed default: on a console across the room, contrast is what
-# makes it readable.
+# starch's colours, as on the website and the boot splash. Text is brighter than
+# Catppuccin's and Textual's, to stay readable on a console.
 SAPPHIRE, BLUE, LAVENDER = "#74c7ec", "#89b4fa", "#b4befe"
 GREEN, YELLOW, RED = "#a6e3a1", "#f9e2af", "#f7768e"
 
@@ -80,10 +77,13 @@ def logo() -> Text:
             t.append("\n")
     return t
 
+
 STEPS = ["Keyboard", "Disk", "Account", "Review"]
 
-HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$")
-USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+HOSTNAME_RE = re.compile(r"[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
+USERNAME_RE = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+# The back end's events. pacman's own lines start ":: ", so a "::" is not enough.
+EVENT_RE = re.compile(r"::(plan|step|ok|warn|fail|partial|done)(?: (.*))?")
 
 
 # ── dialogs ──────────────────────────────────────────────────────────────────
@@ -179,10 +179,7 @@ class Sidebar(Static):
 
 
 class Wizard(Screen):
-    BINDINGS = [
-        Binding("ctrl+q", "quit_installer", "Quit"),
-        Binding("escape", "back", "Back"),
-    ]
+    BINDINGS = [Binding("escape", "back", "Back")]
 
     def __init__(self, start: int = 0) -> None:
         super().__init__()
@@ -331,23 +328,19 @@ class Wizard(Screen):
         ol = self.query_one("#keymaps", OptionList)
         try:
             ol.highlighted = ol.get_option_index(km)
-        except Exception:
+        except OptionDoesNotExist:
             self.show_all_keymaps()
             allk = self.query_one("#keymap-all", OptionList)
-            try:
-                allk.highlighted = allk.get_option_index(km)
-            except Exception:
-                pass
+            allk.highlighted = allk.get_option_index(km)
 
     def keymap(self) -> str:
+        """The chosen keymap, or "" while the search matches nothing."""
         allk = self.query_one("#keymap-all", OptionList)
-        if allk.display and allk.highlighted is not None:
-            return allk.get_option_at_index(allk.highlighted).id or "us"
-        ol = self.query_one("#keymaps", OptionList)
+        ol = allk if allk.display else self.query_one("#keymaps", OptionList)
         if ol.highlighted is None:
-            return "us"
+            return ""
         km = ol.get_option_at_index(ol.highlighted).id
-        return "us" if km == "__other__" else km
+        return "" if km == "__other__" else km
 
     def show_all_keymaps(self, query: str = "") -> None:
         allk = self.query_one("#keymap-all", OptionList)
@@ -374,10 +367,8 @@ class Wizard(Screen):
     @on(OptionList.OptionHighlighted, "#keymaps")
     @on(OptionList.OptionHighlighted, "#keymap-all")
     def keymap_preview(self) -> None:
-        if not system.on_kmscon():
-            km = self.keymap()
-            if km != "__other__":
-                system.apply_keymap(km)
+        if not system.on_kmscon() and (km := self.keymap()):
+            system.apply_keymap(km)
 
     # ── disk ──
     def disk(self) -> system.Disk | None:
@@ -437,12 +428,12 @@ class Wizard(Screen):
     def check_account(self) -> str:
         v = lambda i: self.query_one(i, Input).value  # noqa: E731
         u, h = v("#username"), v("#hostname")
-        if not USERNAME_RE.match(u):
+        if not USERNAME_RE.fullmatch(u):
             return "Username: start with a lowercase letter; then lowercase letters, digits, - and _."
         if system.reserved_user(u):
-            return f"Username: {u} is a system account. Choose another."
-        if not HOSTNAME_RE.match(h):
-            return "Machine name: letters, digits and hyphens, not starting with a hyphen."
+            return f"Username: {u} is a system account or group. Choose another."
+        if not HOSTNAME_RE.fullmatch(h):
+            return "Machine name: letters, digits and hyphens, with no hyphen at either end."
         if not v("#password"):
             return "Password: it cannot be empty."
         if v("#password") != v("#password2"):
@@ -462,8 +453,13 @@ class Wizard(Screen):
         v = lambda i: self.query_one(i, Input).value  # noqa: E731
         enc = self.encrypt()
         same = self.query_one("#same-pass", Switch).value
+        xkb = system.xkb_for(self.keymap())
         return {
             "keymap": self.keymap(),
+            "xkb_layout": xkb.layout,
+            "xkb_model": xkb.model,
+            "xkb_variant": xkb.variant,
+            "xkb_options": xkb.options,
             "disk": d.path if d else "",
             "mode": self.mode(),
             "free": d.free if d else 0,
@@ -482,7 +478,7 @@ class Wizard(Screen):
         t = self.query_one("#review", DataTable)
         t.clear()
         where = (f"{a['disk']}  {d.label}  — everything on it is erased" if a["mode"] == "erase"
-                 else f"{a['disk']}  — {system.human(a['free'])} of free space, nothing else touched")
+                 else f"{a['disk']}  — {system.human(a['free'])} of free space; other partitions are kept")
         rows = [
             ("Disk", where),
             ("Filesystem", a["fstype"] + (", encrypted with LUKS2" if a["encrypt"] == "yes" else "")),
@@ -517,6 +513,9 @@ class Wizard(Screen):
     def next(self) -> None:
         if self.step == 0:
             km = self.keymap()
+            if not km:
+                self.problem("Choose a layout from the list.")
+                return
             system.save_state({"keymap": km})
             if system.apply_keymap(km):
                 # kmscon is being restarted with the new layout; the session
@@ -550,12 +549,13 @@ class Wizard(Screen):
             ok = await self.app.push_screen_wait(Confirm(
                 "Install into the free space?",
                 f"New partitions are made in the {system.human(a['free'])} of free space on "
-                f"{a['disk']}. Existing partitions are not touched.", "Install"))
+                f"{a['disk']}. Existing partitions are kept; the boot loader is added to the "
+                "disk's EFI partition.", "Install"))
         if ok:
             self.app.switch_screen(Installing(a))
 
     @work
-    async def action_quit_installer(self) -> None:
+    async def confirm_quit(self) -> None:
         if await self.app.push_screen_wait(Confirm(
                 "Leave the installer?", "Nothing has been written to any disk.", "Quit", "Keep going")):
             self.app.exit(None)
@@ -592,7 +592,6 @@ class Installing(Screen):
         super().__init__()
         self.answers = answers
         self.planned = 8
-        self.done_steps = 0
         self.finished = False
 
     def compose(self) -> ComposeResult:
@@ -624,37 +623,41 @@ class Installing(Screen):
         elif kind == "step":
             steps.items = [("ok", t) if s == "run" else (s, t) for s, t in steps.items]
             steps.items.append(("run", text))
-            self.done_steps = len(steps.items) - 1
-            self.query_one(ProgressBar).update(progress=100 * self.done_steps / self.planned)
+            self.query_one(ProgressBar).update(progress=100 * (len(steps.items) - 1) / self.planned)
             log.write(Text(f"\n── {text}", style=f"bold {SAPPHIRE}"))
             status.update(text)
         elif kind == "ok":
             log.write(Text(f"✓ {text}", style=GREEN))
         elif kind == "warn":
             log.write(Text(f"! {text}", style=f"bold {YELLOW}"))
-        elif kind == "fail":
+        elif kind in ("fail", "partial"):
             steps.items = [("fail", t) if s == "run" else (s, t) for s, t in steps.items]
             log.write(Text(f"✗ {text}", style=f"bold {RED}"))
-            status.update(Text(f"The install stopped: {text}", style=f"bold {RED}"))
-            self.end(ok=False)
+            if kind == "partial":
+                status.update(Text(f"{text}. Arch itself is installed. Reboot, log in as "
+                                   f"{self.answers['username']}, connect with nmtui, and run "
+                                   "~/lucent/install.sh", style=f"bold {YELLOW}"))
+                self.end("Arch is installed, the desktop is not", bootable=True)
+            else:
+                status.update(Text(f"The install stopped: {text}", style=f"bold {RED}"))
+                self.end("Install failed", bootable=False)
         elif kind == "done":
             steps.items = [("ok", t) for _, t in steps.items]
             self.query_one(ProgressBar).update(progress=100)
             status.update(Text(f"starch is installed. Remove the USB stick, reboot, and log in as "
                                f"{self.answers['username']}.", style=f"bold {GREEN}"))
-            self.end(ok=True)
+            self.end("Installed", bootable=True)
         steps.render_steps()
 
-    def end(self, ok: bool) -> None:
+    def end(self, heading: str, bootable: bool) -> None:
         self.finished = True
-        self.query_one("#heading", Label).update("Installed" if ok else "Install failed")
-        self.query_one("#subheading", Label).update(
-            "" if ok else "The log is at /var/log/starch-install.log, and on the target if it got that far.")
+        self.query_one("#heading", Label).update(heading)
+        self.query_one("#subheading", Label).update("The log is at /var/log/starch-install.log.")
         buttons = self.query_one("#done-buttons")
         buttons.remove_class("hidden")
-        self.query_one("#reboot", Button).display = ok
-        self.query_one("#poweroff", Button).display = ok
-        self.query_one("#reboot" if ok else "#shell", Button).focus()
+        self.query_one("#reboot", Button).display = bootable
+        self.query_one("#poweroff", Button).display = bootable
+        self.query_one("#reboot" if bootable else "#shell", Button).focus()
 
     @work(exclusive=True)
     async def run_backend(self) -> None:
@@ -662,7 +665,8 @@ class Installing(Screen):
         proc = await asyncio.create_subprocess_exec(
             *system.backend_command(path),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            stdin=asyncio.subprocess.DEVNULL)
+            stdin=asyncio.subprocess.DEVNULL,
+            limit=1024 * 1024)   # the longest line; the default, 64 KiB, raises on more
         log = self.query_one("#log", RichLog)
         assert proc.stdout
         while True:
@@ -673,9 +677,8 @@ class Installing(Screen):
             # pacman and friends redraw progress with carriage returns; keep
             # the last state of each line rather than every frame of it.
             line = line.split("\r")[-1]
-            if line.startswith("::"):
-                kind, _, text = line[2:].partition(" ")
-                self.event(kind, text)
+            if m := EVENT_RE.fullmatch(line):
+                self.event(m[1], m[2] or "")
             else:
                 log.write(line)
         rc = await proc.wait()
@@ -715,6 +718,14 @@ class StarchInstaller(App):
             self.push_screen(Wizard(start=1))
         else:
             self.push_screen(Welcome())
+
+    async def action_quit(self) -> None:
+        """Ctrl+Q. Textual's own quits at once, which mid-install would leave a
+        half-written disk."""
+        if isinstance(self.screen, Wizard):
+            self.screen.confirm_quit()
+        elif isinstance(self.screen, Welcome) or getattr(self.screen, "finished", False):
+            self.exit(None)
 
 
 def main() -> None:

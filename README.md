@@ -84,20 +84,13 @@ one, by column — the Fedora and Ubuntu lists are deliberately indented out of
 its reach. The other two distributions matter only when the desktop repo is
 used directly. Its README covers what differs on each.
 
-Clone with the submodule:
-
 ```bash
-git clone --recurse-submodules git@github.com:paulbeavers/starch.git
-# or, in an existing clone:
-git submodule update --init
+git clone git@github.com:paulbeavers/starch.git
 ```
 
-Update the desktop config an ISO will ship:
-
-```bash
-git -C lucent pull
-git add lucent && git commit -m "Bump lucent"
-```
+That is all the git there is to do: the build scripts below check out the
+submodule, and bring it and this repository up to date, every time they run.
+A commit in lucent is recorded here by its own post-commit hook.
 
 ## Build
 
@@ -115,9 +108,12 @@ what to install when something is missing. On a PC that is, once:
 sudo pacman -S archiso base-devel
 ```
 
-`build-all-x86_64.sh` takes no options — it runs the two builds in order and stops at
-the first failure. It also checks out the `lucent` submodule if you
-cloned without `--recurse-submodules`. Run it as yourself: `makepkg` refuses to
+Both update this checkout and `lucent/` from GitHub before they start, and stop
+if they cannot: offline, or with changes that are not committed and pushed.
+`--no-update` builds what is here instead.
+
+`build-all-x86_64.sh` runs the two builds in order and stops at the first
+failure. Run it as yourself: `makepkg` refuses to
 run as root, so the script calls `sudo` for the ISO step alone and asks then.
 The scripts underneath keep their own options for when you need them, listed
 below.
@@ -195,6 +191,10 @@ What differs from the x86 ISO, all of it in `build.sh` and
 other architecture to what the bucket already has, so it runs from either
 build machine. The page's Apple silicon section stays hidden until an aarch64
 ISO has been published.
+
+Each ISO carries the starch and lucent commits it was built from in its volume
+label. `deploy-web.sh` reads them and refuses an ISO that is behind what is on
+GitHub, before uploading anything; `--allow-stale` publishes it as it is.
 
 ## What the ISO is
 

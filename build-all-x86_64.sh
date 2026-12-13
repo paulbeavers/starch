@@ -13,7 +13,10 @@
 # have to exist before build.sh can put them in the medium's offline
 # repository, and it refuses to start without them.
 #
-# No options. The two scripts underneath have their own if you need them:
+# It updates this checkout and lucent/ from GitHub first, and stops if it
+# cannot. --no-update builds what is here instead.
+#
+# The two scripts underneath have options of their own if you need them:
 # ./tools/build-aur-x86_64.sh --force rebuilds the AUR packages, ./build.sh --check
 # and --assemble inspect without building.
 #
@@ -49,6 +52,21 @@ command -v makepkg   >/dev/null || missing+=(base-devel)
 command -v mkarchiso >/dev/null || die "not installed: archiso
     sudo pacman -S --needed archiso"
 ok "git, base-devel and archiso are present"
+
+# ── the newest version ────────────────────────────────────────────────────────
+# Then start again, because the update may have replaced this very script and
+# bash reads a script as it goes.
+case "${1-}" in
+    ""|--no-update) ;;
+    *) die "unknown option: $1 (the only one is --no-update)" ;;
+esac
+if [[ ${1-} == --no-update ]]; then
+    step "Not updating (--no-update): building what is here"
+elif [[ -z ${STARCH_UPDATED:-} ]]; then
+    step "Updating starch and lucent"
+    ./tools/update-checkout.sh
+    STARCH_UPDATED=1 exec "$HERE/build-all-x86_64.sh"
+fi
 
 # A plain `git clone` leaves the submodule empty, and the desktop half lives
 # there. Fix it rather than complain about it.

@@ -52,14 +52,28 @@ committing in the submodule, bump the pointer here:
 change `starch/lucent`; the build reads the latter. Three things can
 disagree — the commit recorded in starch's history, the files checked out in
 `lucent/`, and what is on origin. `git pull` updates the first and
-never the second. build.sh now refuses to start when those two differ and
-mentions it when origin has moved on, because a stale checkout is otherwise
-silent: the build looks perfect and ships a desktop from weeks ago.
+never the second. A stale checkout is silent: the build looks perfect and
+ships a desktop from weeks ago. So nobody has to keep them in step by hand:
+
+- `build-all-*.sh` run `tools/update-checkout.sh` first, which fast-forwards
+  starch, checks out the lucent it records, and stops if it cannot or if
+  lucent's `main` has commits starch does not record. Then they re-exec
+  themselves, since the update can replace them. `--no-update` skips it.
+- `build.sh` run directly only warns that origin has moved on. That warning was
+  all there was until 2026-12-12, when it scrolled past and an ISO nine lucent
+  commits old was published.
+- `build.sh` writes both commits into the ISO's volume label (the application
+  field, upper-cased, 128 characters), plus "modified" for uncommitted changes.
+  `deploy-web.sh` reads it and refuses an ISO when anything that goes into one
+  has changed since. Keep the paths in `stale_reason` there in step with what
+  the build reads. ISOs from before this have no label, so are refused too,
+  unless they are already the published ones.
 
 ## Build
 
 `./build-all-x86_64.sh` from a clean clone builds the PC ISO: it checks out
-the submodule, builds the AUR packages and then the ISO, in that order.
+the submodule and updates both repos, builds the AUR packages and then the
+ISO, in that order.
 `./build-all-aarch64.sh` builds the Apple silicon VM ISO, in Docker on a Mac.
 Each refuses on a machine that cannot build its ISO. Scripts in `tools/` that
 serve one architecture carry its name too; `build.sh` serves both and branches

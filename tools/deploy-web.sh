@@ -5,6 +5,7 @@
 #     ./tools/deploy-web.sh --no-iso     # site only, seconds rather than minutes
 #     ./tools/deploy-web.sh --force-iso  # re-upload the ISO even if unchanged
 #     ./tools/deploy-web.sh --dry-run    # print every AWS call, make none
+#     ./tools/deploy-web.sh --allow-stale  # publish an ISO that is not current
 #
 # Idempotent: it creates what is missing and updates what is not, so running it
 # again after editing a page is the normal way to publish.
@@ -57,13 +58,15 @@ OUT="$HERE/out"
 DRY=0
 DO_ISO=1
 FORCE_ISO=0
+ALLOW_STALE=0
 for arg in "$@"; do
     case "$arg" in
         --dry-run)   DRY=1 ;;
         --no-iso)    DO_ISO=0 ;;
         --force-iso) FORCE_ISO=1 ;;
-        -h|--help)   sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) echo "unknown option: $arg (try --dry-run, --no-iso, --force-iso)" >&2; exit 2 ;;
+        --allow-stale) ALLOW_STALE=1 ;;
+        -h|--help)   sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "unknown option: $arg (try --dry-run, --no-iso, --force-iso, --allow-stale)" >&2; exit 2 ;;
     esac
 done
 
@@ -136,25 +139,76 @@ else
     warn "new bucket — run ./tools/deploy-cdn.sh to publish it over https"
 fi
 
+# ── is each ISO current? ─────────────────────────────────────────────────────
+# build.sh writes the commits an ISO was built from into its volume label (the
+# application field: 128 bytes at 574 in sector 16). An ISO is current when
+# nothing that goes into one has changed on GitHub since. It is asked before
+# anything is uploaded, and only of an ISO that would be: one that is already
+# published stays published while the page is edited.
+iso_label() {
+    dd if="$1" bs=2048 skip=16 count=1 2>/dev/null | tail -c +575 | head -c 128 \
+        | LC_ALL=C tr 'A-Z' 'a-z'
+}
+git_here() { git -C "$HERE" "$@" 2>/dev/null; }
+# Prints why an ISO should not be published; nothing when it is current.
+stale_reason() {
+    local label s ref n
+    label="$(iso_label "$1")"
+    s="$(sed -nE 's/.* starch ([0-9a-f]{12}) lucent [0-9a-f]{12}.*/\1/p' <<<"$label")"
+    [[ -n $s ]] || { echo "it does not say which version it was built from"; return; }
+    case $label in *" modified"*) echo "it was built with changes that were not committed"; return ;; esac
+    git_here fetch -q || { echo "GitHub could not be reached to check its version, $s"; return; }
+    ref="$(git_here rev-parse -q --abbrev-ref '@{u}' || echo origin/main)"
+    git_here merge-base --is-ancestor "$s" "$ref" \
+        || { echo "it was built from $s, which is not on $ref"; return; }
+    git_here diff --quiet "$s" "$ref" -- lucent build.sh extract-packages.sh \
+        installer splash tools/build-aur-x86_64.sh && return
+    n="$(git_here rev-list --count "$s..$ref" -- lucent build.sh extract-packages.sh \
+        installer splash tools/build-aur-x86_64.sh)"
+    echo "it was built from $s, $n change(s) behind $ref"
+}
+
+# Compare against the checksum uploaded beside the last one rather than
+# re-sending three gigabytes to find out nothing changed. S3's ETag is no
+# use for this: a multipart upload's ETag is not the file's MD5.
+STALE=""
+[[ $ISO_COUNT -eq 0 ]] || step "Checking the ISOs"
+for a in "${ARCHES[@]}"; do
+    iso="$(get ISO "$a")"
+    [[ -n $iso ]] || continue
+    sum="$(sha256 "$iso")"; put SUM "$a" "$sum"
+    if [[ $FORCE_ISO -eq 0 ]]; then
+        remote_sum="$(aws s3 cp "s3://$BUCKET/$(get ISO_KEY "$a").sha256" - 2>/dev/null | cut -d' ' -f1 || true)"
+        if [[ $sum == "$remote_sum" ]]; then
+            put SAME "$a" 1; ok "$a: already published"; continue
+        fi
+    fi
+    why="$(stale_reason "$iso")"
+    if [[ -z $why ]]; then
+        ok "$a: current"
+    else
+        warn "$a: $why"
+        STALE+=" $(basename "$iso")"
+    fi
+done
+if [[ -n $STALE ]]; then
+    if [[ $ALLOW_STALE -eq 1 ]]; then
+        warn "--allow-stale: publishing anyway"
+    else
+        die "not publishing:$STALE
+    Build it again (./build-all-x86_64.sh or ./build-all-aarch64.sh), or pass
+    --allow-stale to publish it as it is. Nothing has been uploaded."
+    fi
+fi
+
 # ── the ISO ──────────────────────────────────────────────────────────────────
 for a in "${ARCHES[@]}"; do
     [[ -n $(get ISO "$a") ]] || continue
     iso="$(get ISO "$a")"; key="$(get ISO_KEY "$a")"; LATEST_KEY="$(latest_key "$a")"
     step "ISO, $a"
-    local_sum=""
-    if [[ $DRY -eq 0 ]]; then
-        local_sum="$(sha256 "$iso")"
-    fi
+    local_sum="$(get SUM "$a")"
 
-    # Compare against the checksum uploaded beside the last one rather than
-    # re-sending three gigabytes to find out nothing changed. S3's ETag is no
-    # use for this: a multipart upload's ETag is not the file's MD5.
-    remote_sum=""
-    if [[ $FORCE_ISO -eq 0 && $DRY -eq 0 ]]; then
-        remote_sum="$(aws s3 cp "s3://$BUCKET/$key.sha256" - 2>/dev/null | cut -d' ' -f1 || true)"
-    fi
-
-    if [[ -n $local_sum && $local_sum == "$remote_sum" ]]; then
+    if [[ -n $(get SAME "$a") ]]; then
         ok "unchanged — skipping the upload (--force-iso overrides)"
     else
         [[ $FORCE_ISO -eq 1 ]] && warn "--force-iso: uploading even though it may be unchanged"

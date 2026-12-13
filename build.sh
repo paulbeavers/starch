@@ -116,6 +116,18 @@ fi
 # The live system's package list, releng's for this architecture.
 PKGLIST="$PROFILE/packages.$ARCH"
 
+# Which commits this ISO is, in its own volume label, where it survives being
+# renamed and copied between machines. deploy-web.sh reads it back and will not
+# publish an old one. The field is 128 characters and comes out in capitals.
+# safe.directory: this runs as root, on a checkout that may be someone else's.
+_git() { git -c safe.directory='*' "$@" 2>/dev/null; }
+if _s="$(_git -C "$HERE" rev-parse --short=12 HEAD)" \
+   && _l="$(_git -C "$REPO" rev-parse --short=12 HEAD)"; then
+    ISO_APPLICATION+=" starch $_s lucent $_l"
+    [[ -z $(_git -C "$HERE" status --porcelain --untracked-files=no --ignore-submodules=all) \
+       && -z $(_git -C "$REPO" status --porcelain) ]] || ISO_APPLICATION+=" modified"
+fi
+
 # ── prerequisites ─────────────────────────────────────────────────────────────
 step "Checking prerequisites"
 if ! command -v mkarchiso >/dev/null; then

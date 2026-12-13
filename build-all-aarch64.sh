@@ -19,7 +19,10 @@
 # Anywhere else it says so and stops: archiso builds for the machine it runs
 # on and does not cross-build. The PC ISO is ./build-all-x86_64.sh's.
 #
-# No options; the scripts underneath have their own (build.sh --check and
+# It updates this checkout and lucent/ from GitHub first, and stops if it
+# cannot. --no-update builds what is here instead.
+#
+# The scripts underneath have options of their own (build.sh --check and
 # --assemble, build-in-docker-aarch64.sh --shell and --rebuild).
 #
 # Runs on macOS's bash 3.2: nothing newer is used before the hand-off.
@@ -48,6 +51,21 @@ case "$OS/$ARCH" in
 esac
 
 command -v git >/dev/null || die "git is not installed"
+
+# ── the newest version ────────────────────────────────────────────────────────
+# Then start again, because the update may have replaced this very script and
+# bash reads a script as it goes.
+case "${1-}" in
+    ""|--no-update) ;;
+    *) die "unknown option: $1 (the only one is --no-update)" ;;
+esac
+if [[ ${1-} == --no-update ]]; then
+    step "Not updating (--no-update): building what is here"
+elif [[ -z ${STARCH_UPDATED:-} ]]; then
+    step "Updating starch and lucent"
+    ./tools/update-checkout.sh
+    STARCH_UPDATED=1 exec "$HERE/build-all-aarch64.sh"
+fi
 
 # A plain `git clone` leaves the submodule empty, and the desktop half lives
 # there. Fix it rather than complain about it.

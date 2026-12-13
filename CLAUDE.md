@@ -257,11 +257,25 @@ after. The same applies to anything `build.sh` reads while it runs.
 
 ## Publishing
 
-`./tools/deploy-web.sh` publishes `web/` and the newest ISO to S3, versioned by
-month (`starch-2026.09-x86_64.iso`) with a `latest` alias made by server-side
+`./tools/deploy-web.sh` publishes `web/` and the newest ISO to S3 under its
+release (`starch-2026.09-x86_64.iso`) with a `latest` alias made by server-side
 copy. It skips the upload when the local sha256 matches the one published
 beside the last release, and invalidates CloudFront — uploading to S3 is not
 publishing.
+
+**The release is the `RELEASE` file, not the build date.** `build.sh` writes it
+into the ISO's label and `deploy-web.sh` reads it back; the ISO's filename
+keeps the build date. A release is tagged in both repos without the century
+(`26.12` for `2026.12`) when it is published, and `RELEASE` on `main` then
+moves to the next one. An ISO of a tagged release that is not what was tagged
+is refused. `latest` and the page follow the newest release, not the last one
+published, and a checkout of an older release leaves the page alone.
+
+To patch a release that is out: branch `2026-12` from tag `26.12` in both
+repos, put `2026.12.1` in `RELEASE`, commit the fix in lucent, record it in
+starch by hand (the hook acts only on `main`), push both, then build, publish
+and tag `26.12.1` from there. **The `26.12` tag is older than `RELEASE`**, so a
+branch from it needs the commit that added `RELEASE` cherry-picked first.
 
 `./tools/deploy-cdn.sh` owns bucket access: certificate, distribution, Origin
 Access Control, the policy naming that one distribution, and the Route 53

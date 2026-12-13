@@ -148,6 +148,11 @@ if ! command -v mkarchiso >/dev/null; then
 fi
 ok "building for $ARCH"
 [[ -f $REPO/install.sh ]] || die "the lucent submodule is empty — run: git submodule update --init"
+# The two repos are released together. A lucent commit that moves its RELEASE
+# reaches here through the hook, which does not move this one.
+_lr="$(cat "$REPO/RELEASE" 2>/dev/null || true)"
+[[ $_lr == "$RELEASE" ]] \
+    || die "starch's RELEASE is $RELEASE and lucent's is ${_lr:-missing}; they are released together, so make them the same"
 
 # The desktop half is a submodule, and three things can disagree about which
 # version that is:
@@ -393,7 +398,9 @@ install -d "$DEST"
 # of its own directory, the guard around that is a compgen test, so a missing
 # wallpapers/ failed silently and every installed machine came up with no
 # wallpaper at all.
-for item in install.sh README.md config lucent-config wallpapers sddm; do
+# defaults/ was missed the same way and shipped in 26.12: no hypridle.conf, so
+# an installed machine never locked its screen.
+for item in install.sh README.md RELEASE config defaults lucent-config wallpapers sddm; do
     [[ -e $REPO/$item ]] || die "lucent has no $item — the embedded payload would be incomplete"
     cp -r "$REPO/$item" "$DEST/"
 done

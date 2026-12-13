@@ -271,11 +271,15 @@ moves to the next one. An ISO of a tagged release that is not what was tagged
 is refused. `latest` and the page follow the newest release, not the last one
 published, and a checkout of an older release leaves the page alone.
 
+lucent has a `RELEASE` of its own, shown on lucent-config's About page, and
+`build.sh` stops when the two differ. Move both together.
+
 To patch a release that is out: branch `2026-12` from tag `26.12` in both
-repos, put `2026.12.1` in `RELEASE`, commit the fix in lucent, record it in
+repos, put `2026.12.1` in both `RELEASE` files, commit the fix in lucent, record it in
 starch by hand (the hook acts only on `main`), push both, then build, publish
 and tag `26.12.1` from there. **The `26.12` tag is older than `RELEASE`**, so a
-branch from it needs the commit that added `RELEASE` cherry-picked first.
+branch from it needs the commits that added `RELEASE` cherry-picked first, in
+both repos.
 
 `./tools/deploy-cdn.sh` owns bucket access: certificate, distribution, Origin
 Access Control, the policy naming that one distribution, and the Route 53

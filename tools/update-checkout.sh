@@ -66,4 +66,28 @@ $missing
     Record them:  git -C lucent checkout -q origin/main && git commit -m 'Bump lucent' lucent && git push"
 fi
 
+# ── ../lucent, the checkout lucent is edited in ───────────────────────────────
+# The build never reads it, but its post-commit hook pushes from it and moves
+# the pin here. Left a month behind (found 2026-12-13, at 2026-11-23 while the
+# commits were made elsewhere), the next commit there would be on an old base:
+# its push refused and the pin left where it was. Only a fast-forward of a
+# clean main; anything else is a warning, since the build does not need it.
+SIB="$HERE/../lucent"
+if [[ -d $SIB/.git ]]; then
+    warn() { printf '    %s!%s ../lucent: %s\n' "$C_R" "$C_0" "$*"; }
+    if [[ "$(git -C "$SIB" symbolic-ref -q --short HEAD)" != main ]]; then
+        warn "not on main, left alone"
+    elif ! git -C "$SIB" fetch -q origin; then
+        warn "could not reach GitHub, left alone"
+    elif [[ -n "$(git -C "$SIB" status --porcelain --untracked-files=no)" ]]; then
+        warn "has uncommitted changes, left alone"
+    elif sb="$(git -C "$SIB" rev-list --count HEAD..origin/main)"; [[ $sb -gt 0 ]]; then
+        if git -C "$SIB" merge -q --ff-only origin/main; then
+            ok "../lucent: took $sb new commit(s)"
+        else
+            warn "has commits of its own and cannot fast-forward to origin/main"
+        fi
+    fi
+fi
+
 ok "starch $(git rev-parse --short HEAD), lucent $(git -C lucent rev-parse --short HEAD): up to date"
